@@ -41,7 +41,10 @@ namespace overlay
 {
     namespace
     {
-        std::mutex g_mutex;            // the ImGui context and the menu state below
+        // The ImGui context and the menu state below. Recursive: ImGui's
+        // ReleaseCapture() in HandleMessage sends WM_CAPTURECHANGED, which
+        // comes straight back into HandleMessage on the same thread.
+        std::recursive_mutex g_mutex;
         std::atomic<bool> g_ready{ false };
         std::atomic<bool> g_open{ false };
         std::atomic<bool> g_hint{ false }; // "Press Esc for settings" on the first start

@@ -337,6 +337,9 @@ namespace tunnel
             uint32_t from = Get32(p + 8), to = Get32(p + 12), key = Get32(p + 20), seq = Get32(p + 24);
             const uint8_t* payload = p + kHeader;
             size_t size = n - kHeader;
+            // No sender makes bigger ones, and receivers have room for no more.
+            if (size > kMaxPayload)
+                return;
             bool forwarded = (flags & kForwarded) != 0;
 
             std::unique_lock lock(g_mutex);
