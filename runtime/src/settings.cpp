@@ -126,6 +126,8 @@ namespace settings
                         }
                     }
             }
+            else if (k == "logic_fps") g_settings.logicFps = n == 60 ? 60u : 30u;
+            else if (k == "logic60_fixes") g_settings.logic60Fixes = v;
             else if (k == "frame_rate")
             {
                 // 30, 60, 120, 144 or "unlimited" (0)
@@ -136,10 +138,10 @@ namespace settings
         char fpsText[16];
         if (g_settings.frameRate) snprintf(fpsText, sizeof(fpsText), "%u", g_settings.frameRate);
         else snprintf(fpsText, sizeof(fpsText), "unlimited");
-        LOG("[settings] %ux%u %s, vsync %s, render scale %ux, anti-aliasing %s, %s fps", g_settings.windowWidth, g_settings.windowHeight,
+        LOG("[settings] %ux%u %s, vsync %s, render scale %ux, anti-aliasing %s, %s fps, game logic %u fps", g_settings.windowWidth, g_settings.windowHeight,
             g_settings.displayMode == DisplayMode::Fullscreen ? "fullscreen" : g_settings.displayMode == DisplayMode::BorderlessWindow ? "borderless window" : "windowed",
             g_settings.vsync ? "on" : "off",
-            g_settings.renderScale, g_settings.antiAliasing ? "FXAA" : "off", fpsText);
+            g_settings.renderScale, g_settings.antiAliasing ? "FXAA" : "off", fpsText, g_settings.logicFps);
     }
 
     void Save()
@@ -159,6 +161,13 @@ namespace settings
           << "; auto (the window's or monitor's shape), 4:3, 16:10, 16:9, 21:9 or 32:9\n"
           << "aspect_ratio = " << kAspectNames[int(g_settings.aspectRatio)] << "\n"
           << "frame_rate = " << (g_settings.frameRate ? std::to_string(g_settings.frameRate) : std::string("unlimited")) << "\n"
+          << "[game speed]\n"
+          << "; 30 = original. 60 = experimental: the game runs its logic at 60 fps, and most things move\n"
+          << "; twice as fast unless the right timing values are listed in logic60_fixes.\n"
+          << "logic_fps = " << g_settings.logicFps << "\n"
+          << "; Game addresses of timing values to hold at their 60 fps value in that mode (the Esc menu's\n"
+          << "; \"60 fps timing fixes\" finds and ticks them): 82001234, 82001238:f64 (a double), 8200123C=0.5 (a fixed value)\n"
+          << "logic60_fixes = " << g_settings.logic60Fixes << "\n"
           << "[controls]\n"
           << "; Keys are Windows virtual-key codes (two per input, 0 = none). Easiest to change in the launcher.\n"
           << "mouse_look = " << (g_settings.mouseLook ? 1 : 0) << "\n"

@@ -9,6 +9,7 @@
 //   --trace  log every call to an implemented kernel function (implies --verbose)
 //   --software-gpu  render on the CPU instead of with Direct3D 12 (slow)
 //   --launcher / --no-launcher  show / skip the settings window at startup
+//   --logic-fps 30|60  game logic rate (overrides settings.ini; 60 is experimental)
 
 #include "kernel.h"
 #include "memory.h"
@@ -19,6 +20,7 @@
 #include "vfs.h"
 #include "xex_loader.h"
 #include "gpu.h"
+#include "logic_rate.h"
 
 #include <algorithm>
 #include <chrono>
@@ -156,6 +158,7 @@ int main(int argc, char** argv)
     std::string xexPath = "work/default_dec.xex";
     std::string dataDir = "userdata";
     bool forceLauncher = false, skipLauncher = false;
+    uint32_t logicFps = 0; // 0 = from settings.ini
 
     for (int i = 1; i < argc; i++)
     {
@@ -179,6 +182,7 @@ int main(int argc, char** argv)
         else if (a == "--software-gpu") gpu::g_softwareGpu = true;
         else if (a == "--launcher") forceLauncher = true;
         else if (a == "--no-launcher") skipLauncher = true;
+        else if (a == "--logic-fps" && i + 1 < argc) logicFps = atoi(argv[++i]) == 60 ? 60u : 30u;
         else
         {
             const char* usage = "Options:\n"
@@ -189,7 +193,8 @@ int main(int argc, char** argv)
                                 "  --verbose        detailed log\n"
                                 "  --console        show the log in a console window\n"
                                 "  --trace          log every system call (very large log)\n"
-                                "  --software-gpu   render on the CPU (slow)";
+                                "  --software-gpu   render on the CPU (slow)\n"
+                                "  --logic-fps 30|60  game logic rate (60 is experimental)";
 #ifdef _WIN32
             MessageBoxA(nullptr, (std::string("Unknown option: ") + a + "\n\n" + usage).c_str(), "Vampire Rain", MB_ICONINFORMATION);
 #else
@@ -250,6 +255,9 @@ int main(int argc, char** argv)
 
     if (!LoadXex(xexPath))
         FatalExit("failed to load %s (use --xex)", xexPath.c_str());
+    if (logicFps)
+        settings::Get().logicFps = logicFps;
+    logicrate::Init();
     xma::Init();
 
     vfs::Init(gameDir, dataDir);

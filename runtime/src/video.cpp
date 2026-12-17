@@ -15,6 +15,7 @@
 #include "settings.h"
 #include "gpu.h"
 #include "d3d12/d3d12_backend.h"
+#include "logic_rate.h"
 
 #include "xenia/gpu/register_file.h"
 
@@ -547,13 +548,21 @@ namespace
         auto next = clock::now();
         // The game waits for two display refreshes per frame (30 fps at
         // 60 Hz). Higher frame rate settings don't change this: the extra
-        // frames are drawn by the renderer (d3d12_backend.cpp).
-        const auto period = std::chrono::microseconds(16667);
+        // frames are drawn by the renderer (d3d12_backend.cpp). The 60 fps
+        // game logic mode (logic_rate.h) runs the refresh at 120 Hz instead.
+        uint32_t periodUs = logicrate::VblankPeriodUs();
         for (;;)
         {
-            next += period;
+            uint32_t p = logicrate::VblankPeriodUs();
+            if (p != periodUs)
+            {
+                periodUs = p;
+                next = clock::now(); // no catching up on missed refreshes
+            }
+            next += std::chrono::microseconds(periodUs);
             std::this_thread::sleep_until(next);
             g_vblankCount++;
+            logicrate::OnVblank();
             DispatchInterrupt(0, 2);
         }
     }
@@ -678,6 +687,7 @@ GUEST_IMPORT(VdSwap)
         while (o < 64) put(0x80000000u);                         // type 2 filler
     }
     uint64_t n = ++g_swapCount;
+    logicrate::OnSwap();
     if (n <= 5 || n % 600 == 0)
         LOG("[gpu] VdSwap: frame %llu (%ux%u)", (unsigned long long)n, width, height);
     RETURN(0);

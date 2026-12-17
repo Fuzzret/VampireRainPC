@@ -24,11 +24,17 @@ namespace settings
         uint32_t antiAliasing = 0;  // 0 off, 1 FXAA (edge smoothing on the final image)
         AspectRatio aspectRatio = AspectRatio::R16x9;
         // Displayed frame rate: 30, 60, 120, 144, or 0 = unlimited. The game
-        // itself always runs at 30 (its simulation advances one step per
-        // frame); above 30 the renderer draws in-between frames by blending
+        // itself runs at logicFps (its simulation advances one step per
+        // frame); above that the renderer draws in-between frames by blending
         // each draw's vertex shader constants (positions, camera, bones)
         // between the last two game frames. See d3d12_backend.cpp.
         uint32_t frameRate = 30;
+        // Game logic rate: 30 (original) or 60 (experimental; see
+        // logic_rate.h). logic60Fixes lists the guest addresses of timing
+        // values held at their 60 fps counterparts in that mode, as
+        // "82001234, 82001238:f64, 8200123C=0.5".
+        uint32_t logicFps = 30;
+        std::string logic60Fixes;
         // Show the launcher (settings window) before the game starts. Off by
         // default when the game has its in-game menu (Esc), which has the
         // same settings.

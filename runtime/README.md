@@ -33,7 +33,8 @@ Options: `--launcher` / `--no-launcher`, `--data <dir>` (saves and settings,
 default `userdata`), `--game <dir>`, `--xex <file>`, `--verbose` (detailed
 log: per-frame statistics, network, system messages), `--console` (show the
 log in a console window), `--trace` (every implemented kernel call - very
-large), `--software-gpu`.
+large), `--software-gpu`, `--logic-fps 30|60` (game logic rate; 60 is
+experimental, see `src/logic_rate.h`).
 
 The log is written to `runtime.log` (the previous run's to `runtime.prev.log`).
 Without `--verbose` it holds startup, settings, warnings and errors only.
@@ -51,7 +52,8 @@ Without `--verbose` it holds startup, settings, warnings and errors only.
 | `src/kernel_file.cpp` + `src/vfs.*` | File I/O; maps `game:\`, `d:\`, `\Device\Cdrom0` to the disc folder |
 | `src/format.cpp` | `sprintf` / `vsprintf` / `_vsnprintf` / `DbgPrint` over guest varargs |
 | `src/xam.cpp` | Controller input (XInput), user profile, UI, content, network (offline) |
-| `src/video.cpp` | `Vd*` functions + GPU stand-in (ring-buffer read-pointer echo, 60 Hz vblank) |
+| `src/video.cpp` | `Vd*` functions + GPU stand-in (ring-buffer read-pointer echo, 60 Hz vblank, 120 Hz in 60 fps logic mode) |
+| `src/logic_rate.*` | Experimental 60 fps game logic: vblank rate, timing fixes held at their 60 fps values, and a finder that counts the game's reads of frame-rate values with data breakpoints |
 | `src/audio.cpp` | XAudio driver callback at console rate (no output yet), XMA contexts |
 | `src/stubs.cpp` | **Generated** logged stubs for the 28 imports not implemented yet |
 | `src/guest_checks.h` | Force-included into generated code: reports indirect calls to unknown functions |

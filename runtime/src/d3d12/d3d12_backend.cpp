@@ -31,6 +31,7 @@ namespace d3d12
 #include "hlsl_sources.h"
 #include "texture_files.h"
 #include "../overlay.h"
+#include "../logic_rate.h"
 
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/registers.h"
@@ -178,6 +179,9 @@ namespace d3d12
         bool g_active = false;
         std::atomic<bool> g_captureRequest{ false };
         std::atomic<int64_t> g_frameRateRequest{ -1 }; // in-game menu: new frame rate, applied between frames
+        // In-between frames are needed when more frames are shown than the
+        // game makes (30, or 60 with the experimental 60 fps logic).
+        bool NeedsInterp(uint32_t fr) { return fr == 0 || fr > logicrate::Fps(); }
         bool g_capturing = false;
         struct Texture;
         struct CaptureTexture { Texture* tex; uint32_t guestFormat; uint32_t address; };
@@ -2158,7 +2162,7 @@ namespace d3d12
                 {
                     double d = std::chrono::duration<double>(job.arrival - lastArrival).count();
                     if (d > 0.005 && d < 0.2)
-                        interval = interval * 0.9 + std::clamp(d, 1.0 / 60.0, 1.0 / 15.0) * 0.1;
+                        interval = interval * 0.9 + std::clamp(d, 1.0 / 240.0, 1.0 / 15.0) * 0.1;
                 }
                 lastArrival = job.arrival;
                 haveLast = true;
@@ -2314,7 +2318,7 @@ namespace d3d12
         {
             auto& ip = g_interp;
             uint32_t fr = settings::Get().frameRate;
-            ip.on = fr != 30;
+            ip.on = NeedsInterp(fr);
             ip.rate = fr;
             ip.buf = CreateBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
             ip.tUpload = CreateBuffer(256 * InterpState::kUnits + 256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -2332,7 +2336,7 @@ namespace d3d12
                 return true;
             if (!InitPresenter())
             {
-                LOG("[d3d12] in-between frames unavailable; running at 30 fps");
+                LOG("[d3d12] in-between frames unavailable; showing the game's own frames only");
                 ip.on = false;
             }
             return true;
@@ -2365,9 +2369,9 @@ namespace d3d12
             std::thread(PresenterThread).detach();
             g_presenterReady = true;
             if (fr)
-                LOG("[d3d12] %u fps: in-between frames are blended from the game's 30", fr);
+                LOG("[d3d12] %u fps: in-between frames are blended from the game's %u", fr, logicrate::Fps());
             else
-                LOG("[d3d12] unlimited frame rate: in-between frames are blended from the game's 30");
+                LOG("[d3d12] unlimited frame rate: in-between frames are blended from the game's %u", logicrate::Fps());
             return true;
         }
     }
@@ -3759,13 +3763,13 @@ namespace d3d12
         if (int64_t req = g_frameRateRequest.exchange(-1); req >= 0)
         {
             uint32_t fr = uint32_t(req);
-            bool on = fr != 30;
+            bool on = NeedsInterp(fr);
             g_interp.rate = fr;
             if (on != g_interp.on)
             {
                 WaitIdle(); // (drains the presenter too)
                 if (on && !InitPresenter())
-                    LOG("[d3d12] in-between frames unavailable; staying at 30 fps");
+                    LOG("[d3d12] in-between frames unavailable; showing the game's own frames only");
                 else
                 {
                     g_interp.on = on;

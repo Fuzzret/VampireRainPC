@@ -16,6 +16,7 @@ the executable on your computer.
   second: the game still runs at 30 (its logic is tied to it), and the
   renderer blends in-between frames from the last two game frames (this adds
   about one game frame of display delay)
+- Experimental 60 fps game logic (off by default; see below)
 - Direct3D 12 renderer: render resolution up to 4x (5120x2880), FXAA, mipmaps,
   vsync; windowed, borderless window or fullscreen (Alt+Enter switches)
 - Other screen shapes: 4:3, 16:10, 16:9, 21:9 and 32:9 (the view widens or
@@ -146,6 +147,41 @@ other than colour (normal maps, masks), and the game reads them as saved.
 Render targets (reflections, the screen itself) and cube maps can't be
 replaced. `runtime.log` lists each replacement used, and any file that
 couldn't be loaded.
+
+### 60 fps game logic (experimental)
+
+Normally the game runs its logic at 30 frames a second and the extra frames
+are blended. Setting **Game logic** to **60 fps** in the menu (or
+`logic_fps = 60` in `userdata\settings.ini`, or `--logic-fps 60`) makes the
+game itself run at 60: the emulated display refresh runs at 120 Hz, and the
+game still waits for two refreshes per frame. It switches at once, so you can
+flip back and forth to compare.
+
+On its own this makes most of the game run **twice as fast**, because the
+game moves things by a fixed step every frame. To fix that, the game's own
+timing values (such as 1/30 of a second per frame) have to be held at their
+60 fps values (1/60). Which of the game's values those are isn't known yet,
+so the menu helps you find them:
+
+1. Set Game logic to 60 fps, open **60 fps timing fixes (advanced)** in the
+   Settings tab and press **Find timing values**.
+2. Close the menu and play normally for a minute or two (walk, shoot, let
+   enemies move) while the game's reads of each value are counted.
+3. Open the menu again. Values read about once per frame (60 or more a
+   second) are listed first. Tick one, play, and see whether the speed is
+   right; untick it if anything else changes (camera angle, distances,
+   effects). Ticked values are saved in `logic60_fixes` in `settings.ini`
+   and used whenever Game logic is 60.
+
+`runtime.log` lists the most-read values too (lines starting `[logic60]`).
+If you find the set that works, please share the `logic60_fixes` line.
+
+Things to watch for at 60 fps, even with fixes: walking, running and turning
+speed; animations and the sound they're timed to; enemy reactions; timers
+and countdowns (mission timers, respawn and reload times); bullet travel,
+physics objects and ragdolls; cutscenes keeping in step with speech and music;
+menus and fades. Anything counted in frames rather than seconds stays twice as
+fast, and LAN games need every player on the same setting.
 
 ### LAN play
 
