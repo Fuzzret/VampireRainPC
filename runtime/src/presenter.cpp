@@ -104,6 +104,29 @@ namespace gpu
             std::_Exit(0);
         }
 
+        // Without the in-game menu: the same settings as a window.
+        void OpenDialogMenu(HWND hwnd)
+        {
+            static bool open = false;
+            if (open)
+                return;
+            open = true;
+            input::SetCapture(false);
+            input::StopVibration();
+            settings::MenuResult m = settings::RunInGameMenu(hwnd);
+            open = false;
+            if (m.quit)
+                QuitFromMenu();
+            if (m.displayChanged)
+                ApplyDisplay(hwnd);
+            if (m.frameRateChanged)
+                d3d12::SetFrameRate(settings::Get().frameRate);
+            if (m.restartNeeded)
+                MessageBoxW(hwnd, L"The new render resolution, aspect ratio or player name will be used the next time you start the game.",
+                            L"Vampire Rain", MB_OK | MB_ICONINFORMATION);
+            input::SetCapture(GetForegroundWindow() == hwnd);
+        }
+
         LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
             // The in-game menu takes keyboard and mouse while it is open (Esc
@@ -120,6 +143,14 @@ namespace gpu
                 return 0;
             case overlay::kMsgQuit:
                 QuitFromMenu();
+                return 0;
+            case input::kMsgPadMenu:
+                // Back + Start on a controller: open the menu (Start or B
+                // closes it again).
+                if (overlay::Available())
+                    overlay::Open();
+                else
+                    OpenDialogMenu(hwnd);
                 return 0;
             case WM_PAINT:
             {
@@ -227,30 +258,9 @@ namespace gpu
                     // The game itself only reads the controller, so Esc is ours:
                     // the menu (settings, controls, quit), drawn in the game.
                     if (overlay::Available())
-                    {
                         overlay::OnEscape();
-                        return 0;
-                    }
-                    // Without the in-game menu: the same settings as a window.
-                    static bool open = false;
-                    if (!open)
-                    {
-                        open = true;
-                        input::SetCapture(false);
-                        input::StopVibration();
-                        settings::MenuResult m = settings::RunInGameMenu(hwnd);
-                        open = false;
-                        if (m.quit)
-                            QuitFromMenu();
-                        if (m.displayChanged)
-                            ApplyDisplay(hwnd);
-                        if (m.frameRateChanged)
-                            d3d12::SetFrameRate(settings::Get().frameRate);
-                        if (m.restartNeeded)
-                            MessageBoxW(hwnd, L"The new render resolution, aspect ratio or player name will be used the next time you start the game.",
-                                        L"Vampire Rain", MB_OK | MB_ICONINFORMATION);
-                        input::SetCapture(GetForegroundWindow() == hwnd);
-                    }
+                    else
+                        OpenDialogMenu(hwnd);
                     return 0;
                 }
                 if (wp == VK_F12)

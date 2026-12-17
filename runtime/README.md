@@ -43,6 +43,7 @@ Without `--verbose` it holds startup, settings, warnings and errors only.
 | File | What it does |
 |---|---|
 | `src/main.cpp` | Startup, argument parsing, crash handler |
+| `src/platform.*` | Detects Wine/Proton and the Steam Deck (Deck defaults, log hints) |
 | `src/memory.*` | 4 GB guest reservation, on-demand commit, guest heaps |
 | `src/xex_loader.*` | Loads the XEX image, fills the function table, resolves imports and kernel variables |
 | `src/thread.*` | Guest threads (stack, KPCR, KTHREAD, context), calling guest code from host threads |

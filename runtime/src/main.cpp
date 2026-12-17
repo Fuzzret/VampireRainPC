@@ -16,6 +16,7 @@
 #include "thread.h"
 #include "xma.h"
 #include "settings.h"
+#include "platform.h"
 #include "vfs.h"
 #include "xex_loader.h"
 #include "gpu.h"
@@ -226,6 +227,7 @@ int main(int argc, char** argv)
         OpenLogFile(folder.empty() || folder == "userdata" ? "runtime.log" : ("runtime-" + folder + ".log").c_str());
     }
     LOG("Vampire Rain runtime starting");
+    platform::LogInfo();
     InstallCrashHandler();
 
     settings::Load(dataDir);

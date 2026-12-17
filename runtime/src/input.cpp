@@ -148,7 +148,41 @@ namespace input
         g_camY += dy;
     }
 
-    void SetGameWindow(void* hwnd) { g_hwnd = hwnd; }
+    namespace
+    {
+        // Back + Start -> open the menu (see input.h). Polled on its own
+        // thread so it also works while the game isn't reading the controller
+        // (loading, cutscenes).
+        void StartMenuChordWatcher()
+        {
+#ifdef _WIN32
+            static std::once_flag once;
+            std::call_once(once, [] {
+                std::thread([] {
+                    bool held = false;
+                    for (;;)
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                        uint16_t b = 0;
+                        uint8_t lt, rt;
+                        int16_t lx, ly, rx, ry;
+                        bool both = ReadPad(b, lt, rt, lx, ly, rx, ry) && (b & kMenuChord) == kMenuChord;
+                        if (both && !held && Focused() && !g_menuOpen)
+                            PostMessageW(HWND(g_hwnd), kMsgPadMenu, 0, 0);
+                        held = both;
+                    }
+                }).detach();
+            });
+#endif
+        }
+    }
+
+    void SetGameWindow(void* hwnd)
+    {
+        g_hwnd = hwnd;
+        if (hwnd)
+            StartMenuChordWatcher();
+    }
 
     void SetMenuOpen(bool open) { g_menuOpen = open; }
     bool MenuOpen() { return g_menuOpen; }
@@ -207,6 +241,29 @@ namespace input
     {
         StartPadWatcher();
         return player < 4 ? g_padMap[player].load() : -1;
+    }
+
+    bool ReadPad(uint16_t& buttons, uint8_t& lt, uint8_t& rt, int16_t& lx, int16_t& ly, int16_t& rx, int16_t& ry)
+    {
+        buttons = 0;
+        lt = rt = 0;
+        lx = ly = rx = ry = 0;
+#ifdef _WIN32
+        int pad = PadForPlayer(0);
+        XINPUT_STATE s{};
+        if (pad < 0 || XInputGetState(DWORD(pad), &s) != ERROR_SUCCESS)
+            return false;
+        buttons = s.Gamepad.wButtons;
+        lt = s.Gamepad.bLeftTrigger;
+        rt = s.Gamepad.bRightTrigger;
+        lx = s.Gamepad.sThumbLX;
+        ly = s.Gamepad.sThumbLY;
+        rx = s.Gamepad.sThumbRX;
+        ry = s.Gamepad.sThumbRY;
+        return true;
+#else
+        return false;
+#endif
     }
 
     void SetVibration(uint32_t player, uint16_t left, uint16_t right)

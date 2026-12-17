@@ -22,7 +22,8 @@ the executable on your computer.
   narrows instead of stretching; set Aspect ratio in the menu)
 - Keyboard and mouse, with direct mouse camera control and rebindable keys;
   Xbox controllers work too, with
-  adjustable vibration
+  adjustable vibration, and every menu and setting can be used with a
+  controller alone
 - Full sound (XMA audio)
 - LAN multiplayer through the game's Xbox Live menus: host and join games
   with other PCs on your network
@@ -32,7 +33,8 @@ the executable on your computer.
 
 ## Requirements
 
-- Windows 10 or 11, 64-bit
+- Windows 10 or 11, 64-bit (or a Steam Deck or Linux PC through Proton, see
+  [Steam Deck and Linux](#steam-deck-and-linux))
 - A GPU with Direct3D 12 and rasterizer ordered views (most GPUs from 2015 on)
 - A CPU with AVX2 by default (run the builder with `-Arch x86-64-v2` for older CPUs)
 - A disc image of **Vampire Rain (USA, Europe)**, made from your own disc
@@ -119,8 +121,14 @@ change, which makes the startup take longer once.
 | Start / Back | Enter / Tab |
 | Left / right stick click | Left Shift / middle mouse or V |
 | D-pad | Arrow keys or 1-4 |
-| Menu (settings, controls, quit) | Esc |
+| Menu (settings, controls, quit) | Esc, or Back + Start on a controller |
 | Save textures for modding / reload mods | F11 / F10 |
+
+In the menu, a controller works too: the D-pad or left stick moves, A
+selects, left / right change a value, LB / RB switch pages, and B or Start goes
+back to the game. The player name has an on-screen keyboard (Keyboard...). In
+the settings window (`--launcher`), the D-pad moves, A presses, left / right
+change a value and Start plays.
 
 All of these can be changed on the Controls tab of the in-game menu (Esc). Display mode, window size,
 frame rate, vsync, anti-aliasing and controls change at once; render
@@ -158,6 +166,46 @@ To try it with two copies on one PC, set `lan_test_instance = 1` in
 `userdata\settings.ini` (under `[network]`). Start the second copy with
 `VampireRain.exe --data userdata2`, with
 `lan_test_instance = 2` in `userdata2\settings.ini`.
+
+## Steam Deck and Linux
+
+There is no native Linux build. The Windows build runs through Proton (Steam's
+Wine), on a Steam Deck or a desktop Linux PC.
+
+1. Build on a Windows PC as above.
+2. Copy these from the repository folder to the Deck, keeping them side by side
+   in one folder: `VampireRain.exe`, `dxcompiler.dll` and `dxil.dll` (if the
+   builder put them there), the `Vampire Rain (USA, Europe)` folder, and
+   `work\default_dec.xex` (inside a `work` folder). Copy `userdata\` too to keep
+   your saves and settings.
+3. In Steam (desktop mode), use Games > Add a Non-Steam Game, pick
+   `VampireRain.exe`, then in its Properties > Compatibility tick "Force the use
+   of a specific Steam Play compatibility tool" and pick a recent Proton.
+4. Start it from Game mode. Press **Back + Start** together for the menu.
+
+On a Steam Deck, the first run picks fullscreen at 1280x800, the screen's own
+aspect ratio and a larger menu (Display > Menu size). Mouse and keyboard
+controls stay available for the trackpads, but the built-in controller is
+simplest.
+
+The renderer needs rasterizer ordered views. Under Proton they come from the
+Vulkan extension `VK_EXT_fragment_shader_interlock`, which AMD's Mesa driver has
+from Mesa 23.2 (SteamOS 3.5 and later). Without it the game falls back to its
+much slower software renderer; `runtime.log` says which one it uses and why.
+Keep `dxcompiler.dll` and `dxil.dll` next to the exe: Wine's own shader compiler
+may not handle every shader.
+
+Things to test on a Deck (none of this has been tried on one yet):
+
+- `runtime.log` shows `running under Wine` and does not say "using the
+  software renderer"
+- The frame rate in a busy scene, at 30 and 60 fps display and 1x render
+  resolution
+- Back + Start opens the menu; every tab works with the controller alone,
+  including the Controls tab and the player name keyboard
+- Sound plays without crackling
+- LAN play between the Deck and a Windows PC
+- Suspending and resuming the Deck while the game runs
 
 ## Repository layout
 

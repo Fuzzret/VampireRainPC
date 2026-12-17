@@ -21,6 +21,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <xinput.h>
 #include <d3d12.h>
 
 #include "imgui.h"
@@ -65,6 +66,19 @@ namespace overlay
         ImGuiStyle g_baseStyle;
         float g_scale = 0.0f;
 
+        // Controller (see FeedGamepad).
+        bool g_padConnected = false;
+        uint16_t g_padHeld = 0;          // buttons held when the menu opened: ignored until let go
+        int g_pageRequest = -1;          // LB / RB: page to switch to on the next frame
+        bool g_focusMenu = false;        // give the menu window focus on its first frame
+        bool g_popupLastFrame = false;   // a combo, the quit question or the keyboard was open
+        bool g_activeLastFrame = false;  // an item (slider, text field) was being used
+
+        // On-screen keyboard for the player name (controller only).
+        bool g_keyboardOpen = false;
+        bool g_keyboardLower = false;
+        char g_keyboardBuf[16] = {};
+
         void SrvAlloc(ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu)
         {
             for (uint32_t i = 0; i < g_srv.count; i++)
@@ -93,6 +107,69 @@ namespace overlay
         {
             if (g_hwnd)
                 PostMessageW(g_hwnd, msg, 0, 0);
+        }
+
+        // The controller for menu navigation: player 1's pad, whichever
+        // XInput slot it is in (ImGui's own Win32 code only looks at slot 0,
+        // and only learns about new pads from device-change messages, which
+        // Wine doesn't always send). Called before each menu frame.
+        void FeedGamepad(ImGuiIO& io)
+        {
+            uint16_t b;
+            uint8_t lt, rt;
+            int16_t lx, ly, rx, ry;
+            g_padConnected = input::ReadPad(b, lt, rt, lx, ly, rx, ry);
+            if (g_padConnected)
+                io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+            else
+                io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+            // Back + Start opened the menu; Start would close it again at once.
+            g_padHeld &= b;
+            b &= uint16_t(~g_padHeld);
+
+            auto button = [&](ImGuiKey key, uint16_t bit) { io.AddKeyEvent(key, (b & bit) != 0); };
+            button(ImGuiKey_GamepadStart, XINPUT_GAMEPAD_START);
+            button(ImGuiKey_GamepadBack, XINPUT_GAMEPAD_BACK);
+            button(ImGuiKey_GamepadFaceLeft, XINPUT_GAMEPAD_X);
+            button(ImGuiKey_GamepadFaceRight, XINPUT_GAMEPAD_B);
+            button(ImGuiKey_GamepadFaceUp, XINPUT_GAMEPAD_Y);
+            button(ImGuiKey_GamepadFaceDown, XINPUT_GAMEPAD_A);
+            button(ImGuiKey_GamepadDpadLeft, XINPUT_GAMEPAD_DPAD_LEFT);
+            button(ImGuiKey_GamepadDpadRight, XINPUT_GAMEPAD_DPAD_RIGHT);
+            button(ImGuiKey_GamepadDpadUp, XINPUT_GAMEPAD_DPAD_UP);
+            button(ImGuiKey_GamepadDpadDown, XINPUT_GAMEPAD_DPAD_DOWN);
+            button(ImGuiKey_GamepadL1, XINPUT_GAMEPAD_LEFT_SHOULDER);
+            button(ImGuiKey_GamepadR1, XINPUT_GAMEPAD_RIGHT_SHOULDER);
+            button(ImGuiKey_GamepadL3, XINPUT_GAMEPAD_LEFT_THUMB);
+            button(ImGuiKey_GamepadR3, XINPUT_GAMEPAD_RIGHT_THUMB);
+            auto analog = [&](ImGuiKey key, float v, float v0, float v1) {
+                float n = std::clamp((v - v0) / (v1 - v0), 0.0f, 1.0f);
+                io.AddKeyAnalogEvent(key, n > 0.10f, n);
+            };
+            const float dz = float(XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE);
+            analog(ImGuiKey_GamepadL2, lt, float(XINPUT_GAMEPAD_TRIGGER_THRESHOLD), 255.0f);
+            analog(ImGuiKey_GamepadR2, rt, float(XINPUT_GAMEPAD_TRIGGER_THRESHOLD), 255.0f);
+            analog(ImGuiKey_GamepadLStickLeft, lx, -dz, -32768.0f);
+            analog(ImGuiKey_GamepadLStickRight, lx, dz, 32767.0f);
+            analog(ImGuiKey_GamepadLStickUp, ly, dz, 32767.0f);
+            analog(ImGuiKey_GamepadLStickDown, ly, -dz, -32768.0f);
+            analog(ImGuiKey_GamepadRStickLeft, rx, -dz, -32768.0f);
+            analog(ImGuiKey_GamepadRStickRight, rx, dz, 32767.0f);
+            analog(ImGuiKey_GamepadRStickUp, ry, dz, 32767.0f);
+            analog(ImGuiKey_GamepadRStickDown, ry, -dz, -32768.0f);
+        }
+
+        // Gamertag: plain characters, no spaces at either end, up to 15.
+        void ApplyName(const char* text)
+        {
+            std::string n;
+            for (const char* c = text; *c && n.size() < 15; c++)
+                if (*c >= 32 && *c < 127)
+                    n += *c;
+            while (!n.empty() && n.back() == ' ') n.pop_back();
+            while (!n.empty() && n.front() == ' ') n.erase(n.begin());
+            if (!n.empty())
+                settings::Get().playerName = n;
         }
 
         // ---- Key binding capture (window thread) ----
@@ -266,19 +343,26 @@ namespace overlay
                     Note("Used from the next start.");
             }
 
+            {
+                static const char* const sizes[] = { "Normal", "Large", "Larger" };
+                int m = st.menuScale >= 150 ? 2 : st.menuScale >= 125 ? 1 : 0;
+                Label("Menu size");
+                if (Choice("##menusize", m, sizes))
+                    st.menuScale = m == 2 ? 150 : m == 1 ? 125 : 100;
+            }
+
             ImGui::SeparatorText("Online");
             Label("Player name");
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.5f);
             if (ImGui::InputText("##name", g_nameBuf, sizeof(g_nameBuf)))
+                ApplyName(g_nameBuf);
+            ImGui::SameLine();
+            // A controller can't type: a keyboard drawn in the menu instead.
+            if (ImGui::Button("Keyboard..."))
             {
-                // Gamertag: plain characters, no spaces at either end.
-                std::string n;
-                for (const char* c = g_nameBuf; *c && n.size() < 15; c++)
-                    if (*c >= 32 && *c < 127)
-                        n += *c;
-                while (!n.empty() && n.back() == ' ') n.pop_back();
-                while (!n.empty() && n.front() == ' ') n.erase(n.begin());
-                if (!n.empty())
-                    st.playerName = n;
+                snprintf(g_keyboardBuf, sizeof(g_keyboardBuf), "%s", g_nameBuf);
+                g_keyboardLower = false;
+                g_keyboardOpen = true;
             }
             if (st.playerName != g_startName)
                 Note("Used from the next start.");
@@ -290,8 +374,8 @@ namespace overlay
         void DrawControlsPage()
         {
             settings::Settings& st = settings::Get();
-            ImGui::TextWrapped("Click a key to change it, then press a key or mouse button. Backspace clears it, Esc cancels. "
-                               "A controller keeps working too.");
+            ImGui::TextWrapped("Click a key (or press A on it) to change it, then press a key or mouse button. Backspace clears it, "
+                               "Esc or B cancels. A controller keeps working too, with its usual buttons.");
             float rowsHeight = ImGui::GetFrameHeightWithSpacing() * 9.5f;
             ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY;
             if (ImGui::BeginTable("##bindings", 3, flags, ImVec2(0, rowsHeight)))
@@ -357,13 +441,110 @@ namespace overlay
                 st.vibration = uint32_t(vib);
         }
 
+        // On-screen keyboard for the player name: D-pad or stick to move, A
+        // types, X deletes, Y switches case, Start or Done keeps the name, B
+        // cancels.
+        void DrawKeyboard(float width, float height)
+        {
+            // B cancels (handled here: ImGui may close the window itself on B).
+            if (g_keyboardOpen && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+                g_keyboardOpen = false;
+            if (g_keyboardOpen && !ImGui::IsPopupOpen("Player name"))
+                ImGui::OpenPopup("Player name");
+            ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            if (!ImGui::BeginPopupModal("Player name", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+                return;
+            float fs = ImGui::GetFontSize();
+            size_t len = strlen(g_keyboardBuf);
+            ImGui::Text("%s_", g_keyboardBuf);
+            ImGui::TextDisabled("%zu of 15 characters", len);
+            ImGui::Spacing();
+            static const char* const rows[] = { "1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM" };
+            for (int r = 0; r < 4; r++)
+            {
+                ImGui::PushID(r);
+                for (int i = 0; rows[r][i]; i++)
+                {
+                    char c = rows[r][i];
+                    if (g_keyboardLower && c >= 'A' && c <= 'Z')
+                        c = char(c - 'A' + 'a');
+                    char label[2] = { c, 0 };
+                    if (i)
+                        ImGui::SameLine();
+                    ImGui::PushID(i);
+                    if (ImGui::Button(label, ImVec2(fs * 2.0f, fs * 2.0f)) && len < 15)
+                    {
+                        g_keyboardBuf[len++] = c;
+                        g_keyboardBuf[len] = 0;
+                    }
+                    if (r == 1 && i == 0 && ImGui::IsWindowAppearing())
+                        ImGui::SetItemDefaultFocus();
+                    ImGui::PopID();
+                }
+                ImGui::PopID();
+            }
+            float wide = fs * 4.5f;
+            if (ImGui::Button("Space", ImVec2(wide, 0)) && len < 15 && len > 0)
+            {
+                g_keyboardBuf[len++] = ' ';
+                g_keyboardBuf[len] = 0;
+            }
+            ImGui::SameLine();
+            if ((ImGui::Button("Delete (X)", ImVec2(wide, 0)) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft)) && len > 0)
+                g_keyboardBuf[--len] = 0;
+            ImGui::SameLine();
+            if (ImGui::Button(g_keyboardLower ? "ABC (Y)" : "abc (Y)", ImVec2(wide, 0)) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false))
+                g_keyboardLower = !g_keyboardLower;
+            ImGui::Spacing();
+            bool done = ImGui::Button("Done (Start)", ImVec2(wide * 1.5f, 0)) || ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false);
+            ImGui::SameLine();
+            bool cancel = ImGui::Button("Cancel (B)", ImVec2(wide * 1.5f, 0));
+            if (done)
+            {
+                ApplyName(g_keyboardBuf);
+                snprintf(g_nameBuf, sizeof(g_nameBuf), "%s", settings::Get().playerName.c_str());
+            }
+            if (done || cancel || !g_keyboardOpen)
+            {
+                g_keyboardOpen = false;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+
         void DrawMenu(float width, float height)
         {
             ImGuiIO& io = ImGui::GetIO();
             // Dim the game behind the menu.
             ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 140));
 
+            // Controller: B backs out one step (a key being bound, the quit
+            // question, then the menu itself; ImGui closes an open list or
+            // the keyboard first), LB / RB switch pages.
+            bool idle = !g_popupLastFrame && !g_activeLastFrame && !g_keyboardOpen;
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) && !g_keyboardOpen)
+            {
+                if (g_captureRow >= 0)
+                    g_captureRow = -1;
+                else if (g_quitAsked)
+                    g_quitAsked = false;
+                else if (idle)
+                    Post(kMsgClose);
+            }
+            if (idle && g_captureRow < 0 && !g_quitAsked)
+            {
+                if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false))
+                    g_pageRequest = g_page == Page::Settings ? int(Page::Controls) : int(Page::Settings);
+                if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false))
+                    g_pageRequest = g_page == Page::Controls ? int(Page::Settings) : int(Page::Controls);
+            }
+
             float fs = ImGui::GetFontSize();
+            if (g_focusMenu)
+            {
+                ImGui::SetNextWindowFocus();
+                g_focusMenu = false;
+            }
             ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
             ImGui::SetNextWindowSize(ImVec2(std::min(width * 0.95f, fs * 32.0f), 0), ImGuiCond_Always);
             ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(width, height * 0.95f));
@@ -375,13 +556,18 @@ namespace overlay
                 ImGui::Spacing();
                 if (ImGui::BeginTabBar("##pages"))
                 {
-                    if (ImGui::BeginTabItem("Settings"))
+                    auto tabFlags = [](Page p) {
+                        return g_pageRequest == int(p) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+                    };
+                    ImGuiTabItemFlags settingsFlags = tabFlags(Page::Settings), controlsFlags = tabFlags(Page::Controls);
+                    g_pageRequest = -1;
+                    if (ImGui::BeginTabItem("Settings", nullptr, settingsFlags))
                     {
                         g_page = Page::Settings;
                         DrawSettingsPage();
                         ImGui::EndTabItem();
                     }
-                    if (ImGui::BeginTabItem("Controls"))
+                    if (ImGui::BeginTabItem("Controls", nullptr, controlsFlags))
                     {
                         g_page = Page::Controls;
                         DrawControlsPage();
@@ -402,7 +588,7 @@ namespace overlay
                 if (ImGui::Button("Quit game", ImVec2(bw, 0)))
                     g_quitAsked = true;
                 ImGui::SameLine();
-                ImGui::TextDisabled("Esc: back to the game");
+                ImGui::TextDisabled(g_padConnected ? "B or Start: back to the game, LB / RB: page" : "Esc: back to the game");
 
                 if (g_quitAsked && !ImGui::IsPopupOpen("Quit the game?"))
                     ImGui::OpenPopup("Quit the game?");
@@ -423,11 +609,14 @@ namespace overlay
                     ImGui::EndPopup();
                 }
             }
+            DrawKeyboard(width, height);
             ImGui::End();
 
-            // Controller Start (or Back) returns to the game.
-            if (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false))
+            // Controller Start returns to the game (it's Done on the keyboard).
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false) && idle)
                 Post(kMsgClose);
+            g_popupLastFrame = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+            g_activeLastFrame = ImGui::IsAnyItemActive();
         }
 
         void DrawHint(float width)
@@ -438,7 +627,8 @@ namespace overlay
             ImGuiWindowFlags wf = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing;
             if (ImGui::Begin("##hint", nullptr, wf))
-                ImGui::TextUnformatted("Press Esc for settings and controls");
+                ImGui::TextUnformatted(input::PadForPlayer(0) >= 0 ? "Press Esc, or Back + Start on the controller, for settings and controls"
+                                                                   : "Press Esc for settings and controls");
             ImGui::End();
         }
     }
@@ -459,6 +649,18 @@ namespace overlay
         g_quitAsked = false;
         g_captureRow = -1;
         g_hint = false;
+        g_keyboardOpen = false;
+        g_pageRequest = -1;
+        g_popupLastFrame = g_activeLastFrame = false;
+        g_focusMenu = true;
+        {
+            // Buttons already down (Back + Start, which opened the menu) count
+            // only once they have been let go.
+            uint8_t lt, rt;
+            int16_t lx, ly, rx, ry;
+            if (!input::ReadPad(g_padHeld, lt, rt, lx, ly, rx, ry))
+                g_padHeld = 0;
+        }
         ImGuiIO& io = ImGui::GetIO();
         io.ClearEventsQueue();
         io.ClearInputKeys();
@@ -481,6 +683,7 @@ namespace overlay
             g_open = false;
             g_captureRow = -1;
             g_quitAsked = false;
+            g_keyboardOpen = false;
             ImGui::GetIO().ClearInputKeys();
         }
         settings::Save();
@@ -557,13 +760,23 @@ namespace overlay
         // the menu must not change it from the render thread.
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NoMouseCursorChange;
 
-        // Windows' UI font, scaled with the window; ImGui's built-in font if
-        // it isn't there.
+        // Windows' UI font, scaled with the window. Wine and Proton don't have
+        // Segoe UI: Arial (Proton ships a look-alike) or Wine's own Tahoma
+        // then, and ImGui's built-in font if none of them is there.
         wchar_t winDir[MAX_PATH] = {};
         GetWindowsDirectoryW(winDir, MAX_PATH);
-        char fontPath[MAX_PATH * 2] = {};
-        WideCharToMultiByte(CP_UTF8, 0, (std::wstring(winDir) + L"\\Fonts\\segoeui.ttf").c_str(), -1, fontPath, sizeof(fontPath), nullptr, nullptr);
-        if (GetFileAttributesA(fontPath) == INVALID_FILE_ATTRIBUTES || !io.Fonts->AddFontFromFileTTF(fontPath, 18.0f))
+        bool fontLoaded = false;
+        for (const wchar_t* name : { L"segoeui.ttf", L"arial.ttf", L"tahoma.ttf" })
+        {
+            char fontPath[MAX_PATH * 2] = {};
+            WideCharToMultiByte(CP_UTF8, 0, (std::wstring(winDir) + L"\\Fonts\\" + name).c_str(), -1, fontPath, sizeof(fontPath), nullptr, nullptr);
+            if (GetFileAttributesA(fontPath) != INVALID_FILE_ATTRIBUTES && io.Fonts->AddFontFromFileTTF(fontPath, 18.0f))
+            {
+                fontLoaded = true;
+                break;
+            }
+        }
+        if (!fontLoaded)
             io.Fonts->AddFontDefault();
         ImGui::GetStyle().FontSizeBase = 18.0f;
 
@@ -638,7 +851,8 @@ namespace overlay
         }
 
         // Sizes and text follow the window (designed for 720p).
-        float scale = std::clamp(float(height) / 720.0f, 1.0f, 4.0f);
+        // The menu size setting (Larger on a Steam Deck) on top.
+        float scale = std::clamp(float(height) / 720.0f, 1.0f, 4.0f) * float(std::clamp(settings::Get().menuScale, 100u, 150u)) / 100.0f;
         if (scale != g_scale)
         {
             ImGuiStyle& style = ImGui::GetStyle();
@@ -651,6 +865,8 @@ namespace overlay
         ImGui_ImplDX12_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGuiIO& io = ImGui::GetIO();
+        if (open)
+            FeedGamepad(io);
         // Draw at the swap chain's size (the window's client area may have
         // just changed).
         io.DisplaySize = ImVec2(float(width), float(height));

@@ -51,6 +51,10 @@ namespace settings
         bool directCamera = true;
         // Controller vibration strength: 0 = off, 100 = as the game asks.
         uint32_t vibration = 100;
+        // Size of the in-game menu's text and controls, in percent (100, 125
+        // or 150) on top of following the window height. Larger suits small
+        // screens like the Steam Deck's.
+        uint32_t menuScale = 100;
 
         // LAN play: 0 = normal (this PC's network address); 1-4 = same-PC
         // test copy number (each uses 127.0.0.N).

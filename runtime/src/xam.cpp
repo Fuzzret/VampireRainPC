@@ -89,6 +89,8 @@ GUEST_IMPORT(XamInputGetState)
         // The in-game menu has the controller (and keyboard and mouse).
         if (input::MenuOpen())
             g = XINPUT_GAMEPAD{};
+        // Back + Start together is the menu button (see input.h).
+        input::MaskMenuChord(g.wButtons);
         if (user == 0)
         {
             input::Poll(g.wButtons, g.bLeftTrigger, g.bRightTrigger, g.sThumbLX, g.sThumbLY, g.sThumbRX, g.sThumbRY);

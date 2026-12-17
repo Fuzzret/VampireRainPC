@@ -155,7 +155,9 @@ if(WIN32 AND VR_OVERLAY AND EXISTS "${IMGUI_DIR}/imgui.cpp" AND EXISTS "${IMGUI_
     target_include_directories(imgui PUBLIC "${IMGUI_DIR}" "${IMGUI_DIR}/backends")
     # No demo window, no imgui.ini next to the game, and the DX12 backend
     # compiles its two tiny shaders with d3dcompiler.
-    target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+    target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_OBSOLETE_FUNCTIONS
+                                      # the menu reads the controller itself (overlay.cpp FeedGamepad)
+                                      IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
         target_compile_options(imgui PRIVATE /EHsc /O2 /Gw -Wno-everything)
     endif()

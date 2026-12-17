@@ -31,6 +31,7 @@ namespace d3d12
 #include "hlsl_sources.h"
 #include "texture_files.h"
 #include "../overlay.h"
+#include "../platform.h"
 
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/registers.h"
@@ -2396,6 +2397,10 @@ namespace d3d12
                 g_dxcCreate = reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(dxc, "DxcCreateInstance"));
 #endif
         LOG("[d3d12] shader compiler: %s", UsingDxc() ? "DXC (shader model 6)" : "fxc (shader model 5.1)");
+        // Wine's own d3dcompiler_47 is vkd3d-shader's HLSL compiler, which may not
+        // handle every shader here; DXC is the safer choice under Proton.
+        if (platform::UnderWine() && !UsingDxc())
+            LOG("[d3d12] running under Wine/Proton without DXC: put dxcompiler.dll and dxil.dll next to VampireRain.exe if shaders fail to build");
         if (getenv("VR_D3D12_DEBUG"))
         {
             ComPtr<ID3D12Debug> debug;
@@ -2411,6 +2416,10 @@ namespace d3d12
         if (!opts.ROVsSupported)
         {
             LOG("[d3d12] the GPU doesn't support rasterizer ordered views; using the software renderer");
+            // vkd3d-proton maps ROVs to VK_EXT_fragment_shader_interlock. On AMD
+            // (Steam Deck) Mesa's RADV has it from Mesa 23.2 on.
+            if (platform::UnderWine())
+                LOG("[d3d12] under Proton, ROVs need Vulkan VK_EXT_fragment_shader_interlock (Mesa 23.2 or newer on AMD / SteamOS 3.5+); update SteamOS or try a newer Proton");
             return false;
         }
 

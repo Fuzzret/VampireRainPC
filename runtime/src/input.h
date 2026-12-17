@@ -55,4 +55,21 @@ namespace input
     // keys, mouse and controller all go to the menu.
     void SetMenuOpen(bool open);
     bool MenuOpen();
+
+    // Player 1's controller as XInput reports it (no keyboard or mouse mixed
+    // in), for the in-game menu and the launcher. False if there is none.
+    bool ReadPad(uint16_t& buttons, uint8_t& lt, uint8_t& rt, int16_t& lx, int16_t& ly, int16_t& rx, int16_t& ry);
+
+    // A controller has no Esc key: pressing Back and Start together opens the
+    // in-game menu. Once the game window exists, a watcher posts
+    // kMsgPadMenu to it for each press of the pair (window in front only).
+    enum : unsigned { kMsgPadMenu = 0x8000 + 0x54 }; // WM_APP + n, next to overlay.h's
+    constexpr uint16_t kMenuChord = 0x0020 | 0x0010; // XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START
+    // Takes Back and Start out of the buttons the game sees while both are
+    // held, so the game doesn't also act on the pair.
+    inline void MaskMenuChord(uint16_t& buttons)
+    {
+        if ((buttons & kMenuChord) == kMenuChord)
+            buttons &= uint16_t(~kMenuChord);
+    }
 }
