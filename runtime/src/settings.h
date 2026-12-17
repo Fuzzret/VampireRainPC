@@ -58,6 +58,14 @@ namespace settings
         bool liveSignIn = true;       // report the profile as signed in to Xbox Live (online menus over LAN)
         std::string playerName = "Player"; // gamertag shown to other players (up to 15 characters)
 
+        // Internet play (net_tunnel.h): the game's network traffic goes over
+        // one UDP port, so friends outside this network can join.
+        bool internetPlay = false;
+        uint32_t internetPort = 3078;      // UDP port this copy listens on (hosts open it on their router)
+        std::string joinAddress;           // friend's or relay's address, "name-or-IP[:port]" (several: commas)
+        std::string internetPassword;      // optional: only players with the same one can connect
+        bool upnp = true;                  // ask the router to open internetPort (UPnP)
+
         Settings() { input::DefaultBindings(keys); }
     };
 

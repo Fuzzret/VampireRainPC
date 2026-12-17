@@ -169,7 +169,7 @@ endif()
 
 if(WIN32)
     target_compile_definitions(VampireRain PRIVATE _CRT_SECURE_NO_WARNINGS)
-    target_link_libraries(VampireRain PRIVATE xinput9_1_0 user32 gdi32 d3d12 dxgi xaudio2 ole32 winmm windowscodecs synchronization)
+    target_link_libraries(VampireRain PRIVATE xinput9_1_0 user32 gdi32 d3d12 dxgi xaudio2 ole32 oleaut32 ws2_32 winmm windowscodecs synchronization)
     # The DXC shader compiler (much faster than the built-in fxc) is loaded
     # from beside the exe; copy it from the Windows SDK if the build prompt
     # knows where that is. Without it the runtime falls back to fxc.
@@ -212,4 +212,16 @@ if(WIN32)
 else()
     find_package(Threads REQUIRED)
     target_link_libraries(VampireRain PRIVATE Threads::Threads)
+endif()
+
+# ---------------------------------------------------------------------------
+# Internet play relay (tools/relay): passes packets between players so nobody
+# has to open a port on their own router. Needs no game files.
+# ---------------------------------------------------------------------------
+add_executable(VampireRainRelay "${CMAKE_CURRENT_SOURCE_DIR}/src/net_tunnel.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/tools/relay/relay.cpp")
+target_include_directories(VampireRainRelay PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(WIN32)
+    target_link_libraries(VampireRainRelay PRIVATE ws2_32 ole32 oleaut32)
+else()
+    target_link_libraries(VampireRainRelay PRIVATE Threads::Threads)
 endif()

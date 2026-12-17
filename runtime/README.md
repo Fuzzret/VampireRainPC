@@ -51,6 +51,9 @@ Without `--verbose` it holds startup, settings, warnings and errors only.
 | `src/kernel_file.cpp` + `src/vfs.*` | File I/O; maps `game:\`, `d:\`, `\Device\Cdrom0` to the disc folder |
 | `src/format.cpp` | `sprintf` / `vsprintf` / `_vsnprintf` / `DbgPrint` over guest varargs |
 | `src/xam.cpp` | Controller input (XInput), user profile, UI, content, network (offline) |
+| `src/net.cpp` | The game's network calls (sockets, XNet, QoS, sessions) over LAN, or over the internet tunnel |
+| `src/net_tunnel.*` | Internet play: the game's traffic over one UDP port, virtual addresses, relaying, UPnP |
+| `tools/relay/` | `VampireRainRelay` (passes packets between players) and `tunnel_test` (tests for the tunnel, run with `tunnel_test.sh`) |
 | `src/video.cpp` | `Vd*` functions + GPU stand-in (ring-buffer read-pointer echo, 60 Hz vblank) |
 | `src/audio.cpp` | XAudio driver callback at console rate (no output yet), XMA contexts |
 | `src/stubs.cpp` | **Generated** logged stubs for the 28 imports not implemented yet |

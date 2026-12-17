@@ -24,8 +24,8 @@ the executable on your computer.
   Xbox controllers work too, with
   adjustable vibration
 - Full sound (XMA audio)
-- LAN multiplayer through the game's Xbox Live menus: host and join games
-  with other PCs on your network
+- Multiplayer through the game's Xbox Live menus: host and join games with
+  other PCs on your network, or with friends over the internet
 - In-game menu (Esc) for display, control and online settings, drawn inside the
   game window; the settings window from earlier versions is still there with
   `--launcher`
@@ -158,6 +158,47 @@ To try it with two copies on one PC, set `lan_test_instance = 1` in
 `userdata\settings.ini` (under `[network]`). Start the second copy with
 `VampireRain.exe --data userdata2`, with
 `lan_test_instance = 2` in `userdata2\settings.ini`.
+
+### Internet play
+
+Everyone who plays turns on **Internet play** in the in-game menu (Esc,
+Settings, Online) and restarts the game. All of the game's traffic then goes
+through one UDP port (3078 unless you change it), so only that port needs to
+be reachable.
+
+- **Hosting**: leave *Address to join* empty. Your router has to let friends
+  reach UDP port 3078 on your PC. With *Open the port on my router
+  automatically (UPnP)* on, the game asks the router to do it and, if the
+  router agrees, the menu shows the address friends should use. Otherwise
+  forward UDP port 3078 to this PC in the router's settings, and give friends
+  your internet address (search "what is my IP") and the port. Allow
+  `VampireRain.exe` through Windows Firewall for public networks too.
+- **Joining**: put the host's address in *Address to join*, for example
+  `203.0.113.7:3078` (or a name, like `myhost.example.com:3078`). Then choose
+  Xbox Live in the main menu and search for games as on a LAN. Joining players
+  don't need to open any port.
+- **Password**: if the host sets one, everyone needs the same one. Packets
+  from players with a different password are ignored.
+- Players who joined the same host can reach each other through the host, so
+  the host's upload carries everyone's traffic. The game sends little, but the
+  host should have a reasonable connection.
+
+**If nobody can open a port**: run the relay, `VampireRainRelay.exe` (built
+with the game; it needs no game files), on any PC or server that can keep one
+UDP port open, such as a rented server or a friend's PC with the port
+forwarded. Everyone, the host included, enters the relay's address as the
+address to join. The relay also builds on Linux:
+
+```
+g++ -std=c++20 -O2 -pthread -I runtime/src runtime/src/net_tunnel.cpp runtime/tools/relay/relay.cpp -o vr_relay
+./vr_relay --port 3078 --password secret
+```
+
+To try internet play on one PC, start two copies with their own data folders
+(`--data userdata2`) and internet play on, give the second copy port 3079,
+and put `127.0.0.1:3078` as its address to join. The same settings are in
+`settings.ini` under `[network]`: `internet_play`, `internet_port`,
+`join_address`, `internet_password` and `upnp`.
 
 ## Repository layout
 

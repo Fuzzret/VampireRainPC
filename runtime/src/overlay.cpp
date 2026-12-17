@@ -5,6 +5,7 @@
 
 #include "input.h"
 #include "kernel.h"
+#include "net_tunnel.h"
 #include "settings.h"
 #include "d3d12/d3d12_backend.h"
 
@@ -59,6 +60,12 @@ namespace overlay
         uint32_t g_startScale = 1;
         settings::AspectRatio g_startAspect = settings::AspectRatio::R16x9;
         std::string g_startName;
+        // Internet play: text boxes, and the values the network started with.
+        char g_joinBuf[201] = {};
+        char g_passwordBuf[65] = {};
+        bool g_startInternet = false, g_startUpnp = true;
+        uint32_t g_startPort = 3078;
+        std::string g_startJoin, g_startPassword;
 
         std::chrono::steady_clock::time_point g_hintUntil{};
 
@@ -177,6 +184,8 @@ namespace overlay
             return changed;
         }
 
+        void DrawInternetSettings();
+
         void DrawSettingsPage()
         {
             settings::Settings& st = settings::Get();
@@ -282,9 +291,51 @@ namespace overlay
             }
             if (st.playerName != g_startName)
                 Note("Used from the next start.");
+            DrawInternetSettings();
 
             ImGui::SeparatorText("Startup");
             ImGui::Checkbox("Open the settings window before the game starts", &st.showLauncher);
+        }
+
+        // Internet play: how to host or join, and whether it's working.
+        void DrawInternetSettings()
+        {
+            settings::Settings& st = settings::Get();
+            ImGui::Checkbox("Internet play (with friends outside this network)", &st.internetPlay);
+            if (st.internetPlay)
+            {
+                Label("Address to join");
+                if (ImGui::InputTextWithHint("##join", "empty to host, e.g. 203.0.113.7:3078 to join", g_joinBuf, sizeof(g_joinBuf)))
+                    st.joinAddress = g_joinBuf;
+                Label("Port");
+                int port = int(st.internetPort);
+                if (ImGui::InputInt("##port", &port, 0, 0))
+                    st.internetPort = uint32_t(std::clamp(port, 1024, 65535));
+                Label("Password (optional)");
+                if (ImGui::InputText("##ipassword", g_passwordBuf, sizeof(g_passwordBuf), ImGuiInputTextFlags_Password))
+                    st.internetPassword = g_passwordBuf;
+                ImGui::Checkbox("Open the port on my router automatically (UPnP)", &st.upnp);
+            }
+            if (st.internetPlay != g_startInternet || st.internetPort != g_startPort || st.joinAddress != g_startJoin ||
+                st.internetPassword != g_startPassword || st.upnp != g_startUpnp)
+                ImGui::TextDisabled("Internet play changes are used from the next start.");
+
+            tunnel::Status ns = tunnel::GetStatus();
+            if (ns.running)
+            {
+                ImGui::TextWrapped("Internet play is on: UDP port %u, %zu other player(s) connected.", ns.port, ns.players);
+                if (!ns.publicAddress.empty())
+                    ImGui::TextWrapped("Friends can join you at %s:%u.", ns.publicAddress.c_str(), ns.port);
+                else
+                {
+                    if (!ns.upnp.empty())
+                        ImGui::TextWrapped("Router: %s.", ns.upnp.c_str());
+                    ImGui::TextDisabled("To host, forward UDP port %u on your router to this PC, then give friends your", ns.port);
+                    ImGui::TextDisabled("internet address (search \"what is my IP\") and the port.");
+                }
+            }
+            else if (!ns.error.empty())
+                ImGui::TextWrapped("Internet play didn't start (%s), so this game is on LAN only.", ns.error.c_str());
         }
 
         void DrawControlsPage()
@@ -456,6 +507,8 @@ namespace overlay
         g_sizes = std::move(sizes);
         const auto& st = settings::Get();
         snprintf(g_nameBuf, sizeof(g_nameBuf), "%s", st.playerName.c_str());
+        snprintf(g_joinBuf, sizeof(g_joinBuf), "%s", st.joinAddress.c_str());
+        snprintf(g_passwordBuf, sizeof(g_passwordBuf), "%s", st.internetPassword.c_str());
         g_quitAsked = false;
         g_captureRow = -1;
         g_hint = false;
@@ -615,6 +668,11 @@ namespace overlay
         g_startScale = st.renderScale;
         g_startAspect = st.aspectRatio;
         g_startName = st.playerName;
+        g_startInternet = st.internetPlay;
+        g_startPort = st.internetPort;
+        g_startJoin = st.joinAddress;
+        g_startPassword = st.internetPassword;
+        g_startUpnp = st.upnp;
         // Shown for 10 seconds from the first frame (see Render).
         g_hint = settings::FirstRun() && !st.showLauncher;
         g_ready = true;

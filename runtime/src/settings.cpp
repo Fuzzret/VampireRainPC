@@ -113,6 +113,11 @@ namespace settings
             else if (k == "lan_test_instance") g_settings.lanTestInstance = std::min<uint32_t>(n, 4);
             else if (k == "live_sign_in") g_settings.liveSignIn = n != 0;
             else if (k == "player_name" && !v.empty()) g_settings.playerName = v.substr(0, 15);
+            else if (k == "internet_play") g_settings.internetPlay = n != 0;
+            else if (k == "internet_port") g_settings.internetPort = (n >= 1024 && n <= 65535) ? n : 3078;
+            else if (k == "join_address") g_settings.joinAddress = v.substr(0, 200);
+            else if (k == "internet_password") g_settings.internetPassword = v.substr(0, 64);
+            else if (k == "upnp") g_settings.upnp = n != 0;
             else if (k.rfind("bind_", 0) == 0)
             {
                 for (int a = 0; a < input::ActionCount; a++)
@@ -174,7 +179,16 @@ namespace settings
           << "; 0 = normal LAN play. 1-4 = testing several copies on one PC (give each copy its own --data folder).\n"
           << "lan_test_instance = " << g_settings.lanTestInstance << "\n"
           << "live_sign_in = " << (g_settings.liveSignIn ? 1 : 0) << "\n"
-          << "player_name = " << g_settings.playerName << "\n";
+          << "player_name = " << g_settings.playerName << "\n"
+          << "; Internet play: 1 = play with friends outside this network (all players need it on). Uses one UDP\n"
+          << "; port (internet_port); to host, open it on your router (upnp = 1 asks the router to do it).\n"
+          << "; To join, put the host's (or a relay's) internet address in join_address, e.g. 203.0.113.7:3078.\n"
+          << "internet_play = " << (g_settings.internetPlay ? 1 : 0) << "\n"
+          << "internet_port = " << g_settings.internetPort << "\n"
+          << "join_address = " << g_settings.joinAddress << "\n"
+          << "; optional: only players with the same password can connect\n"
+          << "internet_password = " << g_settings.internetPassword << "\n"
+          << "upnp = " << (g_settings.upnp ? 1 : 0) << "\n";
         f << "[launcher]\n"
 #ifdef VR_HAVE_IMGUI
           << "; 1 = open the settings window before the game starts (the same settings are in the Esc menu)\n"
