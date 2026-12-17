@@ -10,6 +10,16 @@
 #include <ctime>
 #include <thread>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <immintrin.h>
+#define CPU_RELAX() _mm_pause()
+#else
+#define CPU_RELAX() ((void)0)
+#endif
+
 // ===========================================================================
 // Memory
 // ===========================================================================
@@ -494,18 +504,38 @@ static bool TryEnterCriticalSection(uint32_t cs, uint32_t self)
     return false;
 }
 
+// A contended critical section used to be waited out with yields and then
+// 50us sleeps, which on Windows last a whole timer tick (1 ms or more), so a
+// thread could sit idle long after the lock was free. Now the waiter spins
+// for a moment (most locks are held very briefly) and then sleeps on the
+// owner field itself; RtlLeaveCriticalSection wakes it the moment the lock
+// is released.
 GUEST_IMPORT(RtlEnterCriticalSection)
 {
     uint32_t cs = ARG32(0), self = CurrentThread()->kthread;
+    if (TryEnterCriticalSection(cs, self))
+        RETURN(0);
     auto start = std::chrono::steady_clock::now();
     bool reported = false;
     for (uint32_t spins = 0; !TryEnterCriticalSection(cs, self); spins++)
     {
-        if (spins < 64)
+        if (spins < 128)
+            CPU_RELAX();
+        else if (spins < 160)
             std::this_thread::yield();
         else
+        {
+#ifdef _WIN32
+            uint32_t held = GuestAtomic32(cs + 0x18).load();
+            // The timeout is only a safety net (and keeps the deadlock check
+            // below running); a release wakes this right away.
+            if (held != 0)
+                WaitOnAddress((volatile void*)(g_base + cs + 0x18), &held, sizeof(held), 10);
+#else
             std::this_thread::sleep_for(std::chrono::microseconds(50));
-        if (!reported && (spins & 0xFFF) == 0 && std::chrono::steady_clock::now() - start > std::chrono::seconds(10))
+#endif
+        }
+        if (!reported && (spins & 0xFF) == 0 && spins >= 160 && std::chrono::steady_clock::now() - start > std::chrono::seconds(10))
         {
             GuestThread* owner = FindThreadByKThread(Load32(cs + 0x18));
             LOG("[kernel] thread %u has waited >10s for critical section %08X held by thread %u (possible deadlock)",
@@ -530,6 +560,9 @@ GUEST_IMPORT(RtlLeaveCriticalSection)
     {
         Store32(cs + 0x14, 0);
         GuestAtomic32(cs + 0x18).store(0);
+#ifdef _WIN32
+        WakeByAddressSingle((void*)(g_base + cs + 0x18));
+#endif
     }
     else
         Store32(cs + 0x14, rec - 1);
@@ -546,6 +579,8 @@ static void SpinAcquire(uint32_t lock)
             return;
         if (spins > 64)
             std::this_thread::yield();
+        else
+            CPU_RELAX();
     }
 }
 

@@ -50,4 +50,9 @@ namespace input
     void SetVibration(uint32_t player, uint16_t left, uint16_t right);
     // Stops all vibration (window in the background, or the game closing).
     void StopVibration();
+
+    // While the in-game menu is open the game gets a neutral controller:
+    // keys, mouse and controller all go to the menu.
+    void SetMenuOpen(bool open);
+    bool MenuOpen();
 }

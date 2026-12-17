@@ -30,6 +30,7 @@ namespace d3d12
 #include "hlsl_pixel.h"
 #include "hlsl_sources.h"
 #include "texture_files.h"
+#include "../overlay.h"
 
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/registers.h"
@@ -112,7 +113,9 @@ namespace d3d12
             kDescScaledUav = 5,  // u3: scaled resolved surfaces
             kDescNullTex = 6,    // scratch null SRV
             kDescPresent = 8,    // front buffer view per frame slot (in-between frames)
-            kDescStatic = 16,
+            kDescOverlay = 16,   // in-game menu textures (overlay.cpp)
+            kDescOverlayCount = 16,
+            kDescStatic = 32,
         };
 
         // Root parameter indices (draw).
@@ -2021,6 +2024,13 @@ namespace d3d12
                 list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 list->DrawInstanced(3, 1, 0, 0);
             }
+            // The in-game menu (Esc), over the game's picture. Does nothing
+            // while it is closed.
+            if (overlay::Visible())
+            {
+                list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+                overlay::Render(list, g.swapW, g.swapH);
+            }
             barrier(D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
         }
 
@@ -2544,6 +2554,11 @@ namespace d3d12
         if (!InitInterp())
             return false;
         InitPipelineLibrary();
+        // The in-game menu draws with Dear ImGui into the back buffer, using
+        // its own reserved descriptors in the view heap.
+        overlay::Init(g.hwnd, g.device.Get(), g.queue.Get(), g.viewHeap.Get(),
+                      uint64_t(ViewCpu(kDescOverlay).ptr), ViewGpu(kDescOverlay).ptr, g.viewIncrement, kDescOverlayCount,
+                      int(DXGI_FORMAT_R8G8B8A8_UNORM));
         g_active = true;
         WarmUpShaders();
         D3D12_FEATURE_DATA_ARCHITECTURE arch = {};

@@ -7,6 +7,7 @@
 #include "d3d12/d3d12_backend.h"
 #include "settings.h"
 #include "input.h"
+#include "overlay.h"
 
 #include <algorithm>
 #include <atomic>
@@ -96,10 +97,30 @@ namespace gpu
             g_windowedRect = { x, y, x + w, y + h };
         }
 
+        void QuitFromMenu()
+        {
+            LOG("quit from the Esc menu - exiting");
+            input::StopVibration();
+            std::_Exit(0);
+        }
+
         LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
+            // The in-game menu takes keyboard and mouse while it is open (Esc
+            // itself is handled below).
+            if (!(msg == WM_KEYDOWN && wp == VK_ESCAPE) && overlay::HandleMessage(hwnd, msg, wp, lp))
+                return 0;
             switch (msg)
             {
+            case overlay::kMsgApplyDisplay:
+                ApplyDisplay(hwnd);
+                return 0;
+            case overlay::kMsgClose:
+                overlay::Close();
+                return 0;
+            case overlay::kMsgQuit:
+                QuitFromMenu();
+                return 0;
             case WM_PAINT:
             {
                 std::wstring status;
@@ -175,14 +196,15 @@ namespace gpu
                 break;
             }
             case WM_ACTIVATE:
-                // Hide and confine the cursor while the game has focus.
-                input::SetCapture(LOWORD(wp) != WA_INACTIVE && !HIWORD(wp));
+                // Hide and confine the cursor while the game has focus (and
+                // the menu isn't open).
+                input::SetCapture(LOWORD(wp) != WA_INACTIVE && !HIWORD(wp) && !overlay::IsOpen());
                 if (LOWORD(wp) == WA_INACTIVE)
                     input::StopVibration(); // don't keep shaking in the background
                 break;
             case WM_SIZE:
             case WM_MOVE:
-                if (GetForegroundWindow() == hwnd)
+                if (GetForegroundWindow() == hwnd && !overlay::IsOpen())
                 {
                     input::SetCapture(false);
                     input::SetCapture(true);
@@ -203,7 +225,13 @@ namespace gpu
                 if (wp == VK_ESCAPE && !(lp & (1 << 30))) // not auto-repeat
                 {
                     // The game itself only reads the controller, so Esc is ours:
-                    // the menu (settings, controls, quit).
+                    // the menu (settings, controls, quit), drawn in the game.
+                    if (overlay::Available())
+                    {
+                        overlay::OnEscape();
+                        return 0;
+                    }
+                    // Without the in-game menu: the same settings as a window.
                     static bool open = false;
                     if (!open)
                     {
@@ -213,11 +241,7 @@ namespace gpu
                         settings::MenuResult m = settings::RunInGameMenu(hwnd);
                         open = false;
                         if (m.quit)
-                        {
-                            LOG("quit from the Esc menu - exiting");
-                            input::StopVibration();
-                            std::_Exit(0);
-                        }
+                            QuitFromMenu();
                         if (m.displayChanged)
                             ApplyDisplay(hwnd);
                         if (m.frameRateChanged)

@@ -7,13 +7,22 @@ out_directory_path = "../recomp_out"
 switch_table_file_path = "switch_tables.toml"
 # patch_file_path = "default.xexp"   # only if you apply a title update patch
 
-# Optimizations - leave off until the first build compiles and runs.
+# Optimizations. build.ps1 sets these from its -RecompOpt option (default
+# "safe"); the values here are what a plain XenonRecomp run uses.
+#   off  - every register lives in the shared context (slowest, the old default)
+#   safe - CR, CTR, XER and the reservation become C++ locals and MSR is
+#          dropped: the compiler keeps them in host registers instead of
+#          reading and writing memory for every compare and branch
+#   full - also r0/r2/r11/r12 and the non-volatile registers (r14-r31,
+#          f14-f31, v14-v31, v64-v127) as locals: fastest and smallest, but
+#          only correct if no function passes values in those registers
+# skip_lr stays off: the blrl support in patches/xenonrecomp.patch reads LR.
 skip_lr = false
-skip_msr = false
-ctr_as_local = false
-xer_as_local = false
-reserved_as_local = false
-cr_as_local = false
+skip_msr = true
+ctr_as_local = true
+xer_as_local = true
+reserved_as_local = true
+cr_as_local = true
 non_argument_as_local = false
 non_volatile_as_local = false
 

@@ -29,7 +29,10 @@ namespace settings
     {
         Settings g_settings;
         std::string g_path;
+        bool g_firstRun = false;
     }
+
+    bool FirstRun() { return g_firstRun; }
 
     Settings& Get() { return g_settings; }
 
@@ -68,6 +71,7 @@ namespace settings
         std::error_code ec;
         std::filesystem::create_directories(dataDir, ec);
         g_path = (std::filesystem::path(dataDir) / "settings.ini").string();
+        g_firstRun = !std::filesystem::exists(g_path, ec);
         std::ifstream f(g_path);
         std::string line;
         while (std::getline(f, line))
@@ -93,7 +97,13 @@ namespace settings
             }
             else if (k == "vsync") g_settings.vsync = n != 0;
             else if (k == "render_scale") g_settings.renderScale = std::clamp<uint32_t>(n, 1, 4);
+#ifdef VR_HAVE_IMGUI
+            // The in-game menu replaces the launcher, so the old show_launcher
+            // (on for everyone who ever saved settings) no longer applies.
+            else if (k == "startup_settings_window") g_settings.showLauncher = n != 0;
+#else
             else if (k == "show_launcher") g_settings.showLauncher = n != 0;
+#endif
             else if (k == "anti_aliasing") g_settings.antiAliasing = std::min<uint32_t>(n, 1);
             else if (k == "mouse_look") g_settings.mouseLook = n != 0;
             else if (k == "mouse_sensitivity") g_settings.mouseSensitivity = std::clamp<uint32_t>(n, 1, 100);
@@ -166,7 +176,12 @@ namespace settings
           << "live_sign_in = " << (g_settings.liveSignIn ? 1 : 0) << "\n"
           << "player_name = " << g_settings.playerName << "\n";
         f << "[launcher]\n"
+#ifdef VR_HAVE_IMGUI
+          << "; 1 = open the settings window before the game starts (the same settings are in the Esc menu)\n"
+          << "startup_settings_window = " << (g_settings.showLauncher ? 1 : 0) << "\n";
+#else
           << "show_launcher = " << (g_settings.showLauncher ? 1 : 0) << "\n";
+#endif
     }
 
 #ifdef _WIN32
@@ -184,29 +199,33 @@ namespace settings
             bool inGame = false, quit = false; // opened from the game (Esc); Quit pressed there
         };
         LauncherState* g_launcher = nullptr;
+    }
 
-        std::vector<std::pair<uint32_t, uint32_t>> ListResolutions()
-        {
-            // Common sizes of each shape (4:3, 16:10, 16:9, 21:9), plus the monitor's own modes.
-            std::set<std::pair<uint32_t, uint32_t>> modes = { { 1024, 768 }, { 1440, 1080 }, { 1680, 1050 }, { 1920, 1200 },
-                                                              { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 },
-                                                              { 2560, 1080 }, { 3440, 1440 } };
-            DEVMODEW dm = {};
-            dm.dmSize = sizeof(dm);
-            for (DWORD i = 0; EnumDisplaySettingsW(nullptr, i, &dm); i++)
-                if (dm.dmPelsWidth >= 640 && dm.dmPelsHeight >= 480)
-                    modes.insert({ dm.dmPelsWidth, dm.dmPelsHeight });
-            // Only sizes that fit on the desktop work as windows.
-            RECT work;
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-            std::vector<std::pair<uint32_t, uint32_t>> out;
-            for (auto& m : modes)
-                if (m.first <= uint32_t(work.right - work.left) && m.second <= uint32_t(work.bottom - work.top))
-                    out.push_back(m);
-            if (out.empty())
-                out.push_back({ 1280, 720 });
-            return out;
-        }
+    std::vector<std::pair<uint32_t, uint32_t>> WindowSizes()
+    {
+        // Common sizes of each shape (4:3, 16:10, 16:9, 21:9), plus the monitor's own modes.
+        std::set<std::pair<uint32_t, uint32_t>> modes = { { 1024, 768 }, { 1440, 1080 }, { 1680, 1050 }, { 1920, 1200 },
+                                                          { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 },
+                                                          { 2560, 1080 }, { 3440, 1440 } };
+        DEVMODEW dm = {};
+        dm.dmSize = sizeof(dm);
+        for (DWORD i = 0; EnumDisplaySettingsW(nullptr, i, &dm); i++)
+            if (dm.dmPelsWidth >= 640 && dm.dmPelsHeight >= 480)
+                modes.insert({ dm.dmPelsWidth, dm.dmPelsHeight });
+        // Only sizes that fit on the desktop work as windows.
+        RECT work;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        std::vector<std::pair<uint32_t, uint32_t>> out;
+        for (auto& m : modes)
+            if (m.first <= uint32_t(work.right - work.left) && m.second <= uint32_t(work.bottom - work.top))
+                out.push_back(m);
+        if (out.empty())
+            out.push_back({ 1280, 720 });
+        return out;
+    }
+
+    namespace
+    {
 
         // ---- Controls window (key bindings, mouse) ----
         enum : int { IdList = 300, IdSet1, IdSet2, IdClear, IdReset, IdMouseLook, IdSens, IdSensLabel, IdInvert, IdOk, IdCancel, IdCurve, IdCurveLabel, IdDirect, IdVibration, IdVibrationLabel };
@@ -592,7 +611,7 @@ namespace settings
         LauncherState s;
         s.inGame = inGame;
         g_launcher = &s;
-        s.resolutions = ListResolutions();
+        s.resolutions = WindowSizes();
 
         HINSTANCE inst = GetModuleHandleW(nullptr);
         WNDCLASSW wc = {};
@@ -773,6 +792,7 @@ namespace settings
         return r;
     }
 #else
+    std::vector<std::pair<uint32_t, uint32_t>> WindowSizes() { return { { 1280, 720 } }; }
     bool RunLauncher() { return true; }
     MenuResult RunInGameMenu(void*) { return {}; }
 #endif

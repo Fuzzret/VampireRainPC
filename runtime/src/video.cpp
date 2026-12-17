@@ -24,7 +24,27 @@
 #include <mutex>
 #include <thread>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <immintrin.h>
+#endif
+
 void WriteVideoMode(uint32_t p);
+
+// Bumped whenever the game writes the ring buffer's write pointer (see
+// PPC_MM_STORE_U32 in guest_checks.h), so the command processor can wake up
+// right away instead of polling.
+static std::atomic<uint32_t> g_ringKicks{ 0 };
+
+void GpuRingKick()
+{
+    g_ringKicks.fetch_add(1, std::memory_order_release);
+#ifdef _WIN32
+    WakeByAddressSingle((void*)&g_ringKicks);
+#endif
+}
 
 namespace
 {
@@ -459,12 +479,37 @@ namespace
             ExecutePacket(r, depth);
     }
 
+    // Waits until the game writes the ring's write pointer again. A sleep of
+    // 200us really lasted 1-2 ms on Windows, so commands sat in the ring for
+    // that long after every kick. Now: spin briefly (the game usually kicks
+    // several times per frame in quick succession), then sleep on the kick
+    // counter. The timeout keeps things moving if a write pointer update ever
+    // comes from a store the kick hook doesn't see.
+    void WaitForRingKick(uint32_t seen)
+    {
+#ifdef _WIN32
+        for (int i = 0; i < 256; i++)
+        {
+            if (g_ringKicks.load(std::memory_order_acquire) != seen)
+                return;
+            _mm_pause();
+        }
+        WaitOnAddress((volatile void*)&g_ringKicks, &seen, sizeof(seen), 1);
+#else
+        (void)seen;
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+#endif
+    }
+
     void CommandProcessorThread()
     {
         ProfileRegisterCurrentThread("gpu command processor");
         uint32_t rptr = 0;
         for (;;)
         {
+            // Read the kick count before the write pointer, so a kick that
+            // lands in between still wakes the wait below.
+            uint32_t kicks = g_ringKicks.load(std::memory_order_acquire);
             uint32_t base = g_ringBase.load(), sizeBytes = g_ringSizeBytes.load();
             if (!base || !sizeBytes)
             {
@@ -491,7 +536,7 @@ namespace
                 rptr = wptr;
             }
             else
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                WaitForRingKick(kicks);
         }
     }
 

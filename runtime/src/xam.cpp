@@ -86,11 +86,17 @@ GUEST_IMPORT(XamInputGetState)
     if (pad || (user == 0 && input::Enabled()))
     {
         auto g = s.Gamepad;
+        // The in-game menu has the controller (and keyboard and mouse).
+        if (input::MenuOpen())
+            g = XINPUT_GAMEPAD{};
         if (user == 0)
         {
             input::Poll(g.wButtons, g.bLeftTrigger, g.bRightTrigger, g.sThumbLX, g.sThumbLY, g.sThumbRX, g.sThumbRY);
+#ifndef PPC_CONFIG_NON_VOLATILE_AS_LOCAL
             // The game's polling function keeps its processed input at r31.
+            // (Not visible here when the recompiler keeps r31 as a local.)
             CamTraceOnInput(ctx.r31.u32, g.sThumbRX, g.sThumbRY);
+#endif
         }
         // The packet number tells the game whether anything changed.
         static uint32_t packet[4] = {};

@@ -19,14 +19,16 @@ the executable on your computer.
 - Direct3D 12 renderer: render resolution up to 4x (5120x2880), FXAA, mipmaps,
   vsync; windowed, borderless window or fullscreen (Alt+Enter switches)
 - Other screen shapes: 4:3, 16:10, 16:9, 21:9 and 32:9 (the view widens or
-  narrows instead of stretching; set Aspect ratio in the launcher)
+  narrows instead of stretching; set Aspect ratio in the menu)
 - Keyboard and mouse, with direct mouse camera control and rebindable keys;
   Xbox controllers work too, with
   adjustable vibration
 - Full sound (XMA audio)
 - LAN multiplayer through the game's Xbox Live menus: host and join games
   with other PCs on your network
-- Launcher for display, controls and online settings
+- In-game menu (Esc) for display, control and online settings, drawn inside the
+  game window; the settings window from earlier versions is still there with
+  `--launcher`
 
 ## Requirements
 
@@ -71,11 +73,30 @@ The builder:
 Running it again skips the steps that are already done. Use `-Force` to redo
 everything, or `-NoBuild` to stop before compiling the runtime.
 
+Other options:
+
+- `-RecompOpt safe|full|off` picks how much the recompiler may keep the
+  emulated CPU's registers in local variables (faster code). `safe` is the
+  default; `full` goes further and may be faster still, but is less tested, so
+  try it and switch back if anything misbehaves; `off` turns these
+  optimizations off. Changing it recompiles the game.
+- `-Clean` deletes the intermediate build folders (`recomp_out\`, the build
+  folders and `work\default_dec.xex`) once `VampireRain.exe` is built, which
+  frees several gigabytes. The next build has to redo those steps.
+- `-NoOverlay` builds without the in-game menu and uses the earlier Windows
+  dialogs instead.
+
+The in-game menu uses [Dear ImGui](https://github.com/ocornut/imgui) (MIT
+licence), which the builder downloads at a tested commit.
+
 ## Playing
 
-Start **VampireRain.exe** in the repository folder. The launcher opens first, with display,
-control and online settings (start with `--no-launcher` to skip it, or untick
-"Show this window" and use `--launcher` to get it back).
+Start **VampireRain.exe** in the repository folder. The game starts straight
+away; press **Esc** at any time for the menu with display, control and online
+settings, which is drawn inside the game window. While it is open, the game
+ignores your keys, mouse and controller; Esc or Resume closes it. If you'd
+rather set things before the game starts, tick "Open the settings window before
+the game starts" in the menu, or start with `--launcher`.
 
 Saves, settings and the shader cache go in `userdata\`. If something goes
 wrong, `runtime.log` (and `runtime.prev.log`, from the run before) describe
@@ -101,8 +122,7 @@ change, which makes the startup take longer once.
 | Menu (settings, controls, quit) | Esc |
 | Save textures for modding / reload mods | F11 / F10 |
 
-All of these can be changed under **Controls...** in the launcher, or in the
-game: Esc opens the menu with the same settings. Display mode, window size,
+All of these can be changed on the Controls tab of the in-game menu (Esc). Display mode, window size,
 frame rate, vsync, anti-aliasing and controls change at once; render
 resolution, aspect ratio and player name the next time the game starts.
 
@@ -132,7 +152,7 @@ couldn't be loaded.
 Choose Xbox Live in the game's main menu. Games hosted on one PC show up in
 the other PCs' searches. Allow `VampireRain.exe` through Windows Firewall on
 private networks; it uses UDP ports 1000 and 3076. Set your name in the
-launcher.
+in-game menu (Esc); it is used from the next start.
 
 To try it with two copies on one PC, set `lan_test_instance = 1` in
 `userdata\settings.ini` (under `[network]`). Start the second copy with

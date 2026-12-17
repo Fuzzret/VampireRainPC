@@ -17,7 +17,7 @@ cmake --build runtime\build
 
 (from a *x64 Native Tools Command Prompt*, or run `build.ps1` again - it skips
 the steps that are already done). CMake options: `RECOMP_DIR`,
-`XENONRECOMP_DIR`, `FFMPEG_DIR` and `VR_ARCH` (default `x86-64-v3` = AVX2; use
+`XENONRECOMP_DIR`, `FFMPEG_DIR`, `IMGUI_DIR` (Dear ImGui source; leave it unset or set `-DVR_OVERLAY=OFF` to build without the in-game menu) and `VR_ARCH` (default `x86-64-v3` = AVX2; use
 `x86-64-v2` on older CPUs).
 
 ## Run

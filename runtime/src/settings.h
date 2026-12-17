@@ -2,6 +2,8 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 #include "input.h"
 
 namespace settings
@@ -27,7 +29,14 @@ namespace settings
         // each draw's vertex shader constants (positions, camera, bones)
         // between the last two game frames. See d3d12_backend.cpp.
         uint32_t frameRate = 30;
-        bool showLauncher = true;   // show the launcher at startup
+        // Show the launcher (settings window) before the game starts. Off by
+        // default when the game has its in-game menu (Esc), which has the
+        // same settings.
+#ifdef VR_HAVE_IMGUI
+        bool showLauncher = false;
+#else
+        bool showLauncher = true;
+#endif
 
         // Keyboard and mouse (see input.h): two keys per controller input.
         uint16_t keys[input::ActionCount][2] = {};
@@ -57,6 +66,11 @@ namespace settings
     float RenderAspect();
     void Load(const std::string& dataDir);
     void Save();
+    // True when there was no settings file yet (first start).
+    bool FirstRun();
+    // Window sizes offered in the menus: common sizes and the monitor's
+    // modes that fit on the desktop. (Windows only; elsewhere 1280x720.)
+    std::vector<std::pair<uint32_t, uint32_t>> WindowSizes();
 
     // Shows the launcher window. Returns false if the player closed it
     // instead of pressing Play. (Windows only; elsewhere returns true.)

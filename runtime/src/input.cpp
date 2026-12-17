@@ -41,6 +41,7 @@ namespace input
         std::chrono::steady_clock::time_point g_lastPoll = std::chrono::steady_clock::now();
         void* volatile g_hwnd = nullptr;
         std::atomic<bool> g_captured{ false };
+        std::atomic<bool> g_menuOpen{ false };
 
         bool Down(uint16_t vk)
         {
@@ -148,6 +149,9 @@ namespace input
     }
 
     void SetGameWindow(void* hwnd) { g_hwnd = hwnd; }
+
+    void SetMenuOpen(bool open) { g_menuOpen = open; }
+    bool MenuOpen() { return g_menuOpen; }
 
     // ---- Controllers ----
     namespace
@@ -302,7 +306,7 @@ namespace input
         }
         if (cameraDirect)
             mx = my = 0;
-        if (!Focused())
+        if (!Focused() || g_menuOpen)
         {
             g_stickX = g_stickY = 0;
             return;

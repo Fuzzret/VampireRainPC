@@ -14,9 +14,18 @@ Options:
                      is used, or you are asked to pick one.
     -Arch <level>    CPU level for the game code: x86-64-v3 (default, AVX2) or
                      x86-64-v2 for CPUs without AVX2.
+    -RecompOpt <set> How much of the PowerPC register state the recompiler
+                     keeps in host registers: safe (default), full (fastest
+                     and smallest, try it if safe works for you) or off (the
+                     old behaviour, for comparing if something breaks).
+    -NoOverlay       Use the old Windows dialogs for the Esc menu instead of
+                     the in-game menu.
     -Force           Rebuild every step even if its output already exists.
     -NoBuild         Prepare the game files and generated code, but don't
                      compile the runtime.
+    -Clean           After a successful build, delete the generated code and
+                     build folders (several GB). The next build then starts
+                     from scratch and takes longer.
 
 Needs: Windows 10/11 x64, Git, and Visual Studio 2022 (or Build Tools) with
 "Desktop development with C++" and "C++ Clang tools for Windows".
@@ -24,8 +33,11 @@ Needs: Windows 10/11 x64, Git, and Visual Studio 2022 (or Build Tools) with
 param(
     [string]$Iso,
     [ValidateSet("x86-64-v2", "x86-64-v3")][string]$Arch = "x86-64-v3",
+    [ValidateSet("off", "safe", "full")][string]$RecompOpt = "safe",
+    [switch]$NoOverlay,
     [switch]$Force,
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [switch]$Clean
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,7 +54,9 @@ $GameDirName     = "Vampire Rain (USA, Europe)"
 # was built and tested with.
 $Deps = @(
     @{ Name = "XenonRecomp"; Url = "https://github.com/hedge-dev/XenonRecomp.git"; Ref = "ddd128bcca99fe8bfbb99bea583c972351fa6ace"; Submodules = $true },
-    @{ Name = "FFmpeg";      Url = "https://github.com/xenia-project/FFmpeg.git";  Ref = "15ece0882e8d5875051ff5b73c5a8326f7cee9f5"; Submodules = $false }
+    @{ Name = "FFmpeg";      Url = "https://github.com/xenia-project/FFmpeg.git";  Ref = "15ece0882e8d5875051ff5b73c5a8326f7cee9f5"; Submodules = $false },
+    # Dear ImGui v1.93.1 (MIT), for the in-game menu.
+    @{ Name = "imgui";       Url = "https://github.com/ocornut/imgui.git";         Ref = "1ddd7ee13d12cf2663ca175141e38398fab39711"; Submodules = $false }
 )
 
 $DepsDir    = Join-Path $Root "deps"
@@ -147,7 +161,7 @@ if ($Iso) {
 # ---------------------------------------------------------------------------
 # 3. Third-party source
 # ---------------------------------------------------------------------------
-Step "Fetching XenonRecomp and FFmpeg source"
+Step "Fetching XenonRecomp, FFmpeg and Dear ImGui source"
 
 New-Item -ItemType Directory -Force -Path $DepsDir | Out-Null
 foreach ($d in $Deps) {
@@ -244,8 +258,23 @@ $icon = Join-Path $WorkDir "icon.ico"
 if (-not (Test-Path $icon) -or $Force) {
     if ((Quiet $vrTool @("icon", $xex, $icon)) -ne 0) { Info "(no icon found in the executable - the game will use the default one)" }
 }
-Copy-Item (Join-Path $Root "config\vampirerain.toml") $WorkDir -Force
 Copy-Item (Join-Path $Root "config\switch_tables.toml") $WorkDir -Force
+
+# Recompiler optimization preset (see config\vampirerain.toml). The copy in
+# work\ gets the preset's values, so changing -RecompOpt regenerates the code.
+$optValues = @{
+    "off"  = @{ skip_msr = $false; ctr_as_local = $false; xer_as_local = $false; reserved_as_local = $false; cr_as_local = $false; non_argument_as_local = $false; non_volatile_as_local = $false }
+    "safe" = @{ skip_msr = $true;  ctr_as_local = $true;  xer_as_local = $true;  reserved_as_local = $true;  cr_as_local = $true;  non_argument_as_local = $false; non_volatile_as_local = $false }
+    "full" = @{ skip_msr = $true;  ctr_as_local = $true;  xer_as_local = $true;  reserved_as_local = $true;  cr_as_local = $true;  non_argument_as_local = $true;  non_volatile_as_local = $true }
+}[$RecompOpt]
+$toml = Get-Content (Join-Path $Root "config\vampirerain.toml")
+$toml = $toml | ForEach-Object {
+    if ($_ -match '^\s*([a-z_]+)\s*=\s*(true|false)\s*$' -and $optValues.ContainsKey($matches[1])) {
+        "{0} = {1}" -f $matches[1], ($(if ($optValues[$matches[1]]) { "true" } else { "false" }))
+    } else { $_ }
+}
+Set-Content -Path (Join-Path $WorkDir "vampirerain.toml") -Value $toml
+Info "Recompiler optimizations: $RecompOpt"
 
 # ---------------------------------------------------------------------------
 # 7. Recompile
@@ -277,11 +306,30 @@ if ($NoBuild) {
         "-DRECOMP_DIR=$RecompDir",
         "-DXENONRECOMP_DIR=$XenonRecompDir",
         "-DFFMPEG_DIR=$(Join-Path $DepsDir 'FFmpeg')",
-        "-DVR_ARCH=$Arch")
+        "-DVR_ARCH=$Arch",
+        "-DIMGUI_DIR=$(Join-Path $DepsDir 'imgui')",
+        "-DVR_OVERLAY=$(if ($NoOverlay) { 'OFF' } else { 'ON' })")
     Run cmake $cmakeArgs "Configuring the runtime"
     Run cmake @("--build", $RuntimeBuild) "Building the runtime"
 
     # (The build also copies VampireRain.exe into this folder.)
+}
+
+if ($Clean -and -not $NoBuild) {
+    # Everything below is regenerated by the next build; the game files,
+    # the downloaded source and VampireRain.exe stay.
+    Write-Host ""
+    Write-Host "Cleaning up build files" -ForegroundColor Cyan
+    foreach ($dir in $RecompDir, $RuntimeBuild, $ToolsBuild, (Join-Path $XenonRecompDir "build")) {
+        if (Test-Path $dir) {
+            $size = (Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+            Remove-Item -Recurse -Force $dir
+            Info ("Removed {0} ({1:N1} GB)" -f $dir.Substring($Root.Length + 1), ($size / 1GB))
+        }
+    }
+    foreach ($f in (Join-Path $WorkDir "default_dec.xex")) {
+        if (Test-Path $f) { Remove-Item -Force $f }
+    }
 }
 
 Write-Host ""
