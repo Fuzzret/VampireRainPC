@@ -11,6 +11,7 @@
 #include "xma.h"
 #include "kernel.h"
 #include "memory.h"
+#include "sound_mods.h"
 #include "thread.h"
 
 #include <algorithm>
@@ -19,7 +20,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <unordered_map>
+#include <vector>
 
 #ifdef VR_HAVE_FFMPEG
 extern "C"
@@ -265,12 +269,100 @@ namespace xma
             uint8_t splitPaddingStart = 0;
             std::array<uint8_t, 1 + 4096 + 8> frameBuf{};
             std::array<uint8_t, kBytesPerFrameChannel * 2> pcm{};
+            uint32_t frameStart = 0; // bit offset of the frame being decoded
+
+            // Sound mods (sound_mods.h): the input buffer being played, its
+            // replacement, and the recording of it.
+            struct Sound
+            {
+                bool known = false;
+                uint32_t slot = 0, ptr = 0, packets = 0;
+                uint64_t hash = 0;
+                int rate = 0, channels = 0;
+                std::shared_ptr<const std::vector<int16_t>> replacement;
+                std::unordered_map<uint32_t, uint32_t> frameAt; // frame bit offset -> frame number
+                uint32_t nextFrame = 0;
+                bool recording = false;
+                std::vector<int16_t> recorded;
+            } sound;
+
+            void EndSound()
+            {
+                if (sound.recording && !sound.recorded.empty())
+                    soundmods::SaveRecording(sound.hash, sound.rate, sound.channels, std::move(sound.recorded));
+                sound = Sound();
+            }
+
+            void TrackSound(const ContextData& d, const uint8_t* input, size_t inputSize, bool stereo)
+            {
+                uint32_t slot = d[kCurrentBuffer];
+                uint32_t ptr = d.w[slot ? kIn1Ptr : kIn0Ptr];
+                uint32_t packets = slot ? d[kIn1Packets] : d[kIn0Packets];
+                int rate = SampleRate(d[kSampleRate]), channels = stereo ? 2 : 1;
+                if (sound.known && sound.slot == slot && sound.ptr == ptr && sound.packets == packets &&
+                    sound.rate == rate && sound.channels == channels)
+                    return;
+                EndSound();
+                sound.known = true;
+                sound.slot = slot;
+                sound.ptr = ptr;
+                sound.packets = packets;
+                sound.rate = rate;
+                sound.channels = channels;
+                sound.hash = soundmods::Hash(input, inputSize);
+                sound.replacement = soundmods::Find(sound.hash, rate, channels);
+                sound.recording = soundmods::Recording();
+            }
+
+            // After a frame is decoded into `pcm`: record it, and swap in
+            // the replacement's samples for the same stretch of time.
+            void ApplySound()
+            {
+                uint32_t perFrame = kSamplesPerFrame * uint32_t(sound.channels);
+                uint32_t n;
+                auto at = sound.frameAt.find(frameStart);
+                if (at != sound.frameAt.end())
+                    n = at->second;
+                else
+                {
+                    n = sound.nextFrame++;
+                    sound.frameAt.emplace(frameStart, n);
+                }
+                auto* out = reinterpret_cast<int16_t*>(pcm.data());
+                if (sound.recording)
+                {
+                    // The first pass only: a loop back ends the recording.
+                    constexpr size_t kMaxSamples = 48000 * 2 * 600; // 10 minutes
+                    if (size_t(n) * perFrame == sound.recorded.size() && sound.recorded.size() < kMaxSamples)
+                    {
+                        for (uint32_t i = 0; i < perFrame; i++)
+                            sound.recorded.push_back(int16_t(__builtin_bswap16(uint16_t(out[i]))));
+                    }
+                    else
+                    {
+                        soundmods::SaveRecording(sound.hash, sound.rate, sound.channels, std::move(sound.recorded));
+                        sound.recorded.clear();
+                        sound.recording = false;
+                    }
+                }
+                if (sound.replacement)
+                {
+                    const auto& r = *sound.replacement;
+                    size_t first = size_t(n) * perFrame;
+                    for (uint32_t i = 0; i < perFrame; i++)
+                    {
+                        int16_t v = first + i < r.size() ? r[first + i] : 0;
+                        out[i] = int16_t(__builtin_bswap16(uint16_t(v)));
+                    }
+                }
+            }
 
             void Reset()
             {
                 packetsSkip = 0;
                 splitLen = splitLenPartial = 0;
                 splitPaddingStart = 0;
+                EndSound();
             }
 
             bool PrepareDecoder(uint32_t rateId, bool stereo)
@@ -312,8 +404,9 @@ namespace xma
                     }
             }
 
-            static void SwapInputBuffer(ContextData& d)
+            void SwapInputBuffer(ContextData& d)
             {
+                EndSound(); // that buffer is finished
                 d.Set(d[kCurrentBuffer] ? kIn1Valid : kIn0Valid, 0);
                 d.Set(kCurrentBuffer, d[kCurrentBuffer] ^ 1);
                 d.Set(kReadOffset, 0);
@@ -377,6 +470,10 @@ namespace xma
             };
             bool stereo = d[kStereo] != 0;
             uint32_t frameBytes = kBytesPerFrameChannel << uint32_t(stereo);
+            if (soundmods::Active())
+                TrackSound(d, input, inputSize, stereo);
+            else if (sound.known)
+                EndSound();
             uint32_t remaining = writable();
             remaining -= remaining % frameBytes;
 
@@ -474,6 +571,7 @@ namespace xma
                         return;
                     }
                     bool frameIsSplit = lastSplit && frameIdx >= frameCount - 1;
+                    frameStart = d[kReadOffset];
 
                     BitStream s(input, size_t(packetIdx + 1) * kBitsPerPacket);
                     s.SetOffset(d[kReadOffset]);
@@ -522,6 +620,8 @@ namespace xma
                 const float* planes[2] = { reinterpret_cast<const float*>(frame->data[0]),
                                            reinterpret_cast<const float*>(frame->data[stereo ? 1 : 0]) };
                 ConvertFrame(planes, stereo);
+                if (sound.known)
+                    ApplySound();
 
                 // Into the ring buffer.
                 for (uint32_t done = 0; done < frameBytes;)

@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "input.h"
 #include "overlay.h"
+#include "sound_mods.h"
 
 #include <algorithm>
 #include <atomic>
@@ -275,9 +276,12 @@ namespace gpu
                 }
                 if (wp == VK_F10 && !(lp & (1 << 30)))
                 {
-                    LOG("[mods] F10 pressed - reloading replacement textures");
+                    LOG("[mods] F10 pressed - reloading replacement textures and sounds");
                     d3d12::ReloadModTextures();
+                    soundmods::Reload();
                 }
+                if (wp == VK_F9 && !(lp & (1 << 30)))
+                    soundmods::SetRecording(!soundmods::Recording());
                 break;
             case WM_CLOSE:
                 LOG("window closed - exiting");

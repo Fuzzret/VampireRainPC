@@ -1,6 +1,7 @@
 // File system kernel functions (Nt*File, Ob*SymbolicLink).
 #include "kernel.h"
 #include "memory.h"
+#include "mods.h"
 #include "objects.h"
 #include "vfs.h"
 
@@ -51,6 +52,7 @@ namespace
         }
         FILE* file = nullptr;
         fs::path hostPath;
+        fs::path modDir; // the same folder under mods\files (listed with this one)
         std::string guestPath;
         bool isDirectory = false;
         bool writable = false;
@@ -150,6 +152,7 @@ namespace
 
         auto file = std::make_shared<KFileObj>();
         file->hostPath = r.host;
+        file->modDir = r.modDir;
         file->guestPath = guestPath;
         file->writable = r.writable;
         uint32_t info = FILE_OPENED;
@@ -207,6 +210,8 @@ namespace
             return STATUS_ACCESS_DENIED;
         }
 
+        if (r.game && !file->isDirectory)
+            mods::NoteOpenedGameFile(r.relative);
         uint32_t h = CreateHandle(file);
         Store32(handleOut, h);
         SetIoStatus(ioStatus, STATUS_SUCCESS, info);
@@ -434,6 +439,29 @@ GUEST_IMPORT(NtQueryDirectoryFile)
         for (auto& e : fs::directory_iterator(f->hostPath, ec))
             if (MatchPattern(e.path().filename().string(), pattern))
                 f->listing.push_back(e);
+        if (!f->modDir.empty() && f->modDir != f->hostPath)
+        {
+            // mods\files: its entries replace the game's of the same name
+            // (so the listed size is the mod file's) or are added.
+            auto lower = [](std::string s) {
+                for (auto& c : s)
+                    c = char(std::tolower((unsigned char)c));
+                return s;
+            };
+            for (auto& e : fs::directory_iterator(f->modDir, ec))
+            {
+                std::string name = e.path().filename().string();
+                if (!MatchPattern(name, pattern))
+                    continue;
+                auto same = std::find_if(f->listing.begin(), f->listing.end(), [&](const fs::directory_entry& g) {
+                    return lower(g.path().filename().string()) == lower(name);
+                });
+                if (same == f->listing.end())
+                    f->listing.push_back(e);
+                else if (e.is_regular_file(ec) && !same->is_directory(ec))
+                    *same = e;
+            }
+        }
         f->listingPos = 0;
         f->listed = true;
         if (f->listing.empty())

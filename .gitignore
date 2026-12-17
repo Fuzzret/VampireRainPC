@@ -13,6 +13,8 @@ Vampire Rain (USA, Europe)/
 *.exe
 *.dll
 *.pdb
+# Mods (dumped textures and sounds are the game's own data)
+mods/
 
 # Player data and logs
 userdata/

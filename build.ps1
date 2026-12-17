@@ -220,7 +220,10 @@ if (-not $xrExe) { Fail "XenonRecomp.exe was not produced." }
 Info "XenonRecomp: $($xrExe.FullName)"
 
 $vrTool = Join-Path $ToolsBuild "vr_tool.exe"
-if (-not (Test-Path $vrTool) -or $Force) {
+# Rebuilt when its source changes (e.g. an update adds a command).
+$vrToolSources = @((Join-Path $Root "tools\vr_tool\vr_tool.cpp"), (Join-Path $Root "runtime\src\mod_patch_format.h"))
+$vrToolStale = (Test-Path $vrTool) -and ($vrToolSources | Where-Object { (Get-Item $_).LastWriteTime -gt (Get-Item $vrTool).LastWriteTime })
+if (-not (Test-Path $vrTool) -or $vrToolStale -or $Force) {
     Run cmake (@("-S", (Join-Path $Root "tools\vr_tool"), "-B", $ToolsBuild, "-DXENONRECOMP_DIR=$XenonRecompDir") + $CMakeCommon) "Configuring vr_tool"
     Run cmake @("--build", $ToolsBuild) "Building vr_tool"
 }
@@ -260,6 +263,20 @@ if (-not (Test-Path $icon) -or $Force) {
 }
 Copy-Item (Join-Path $Root "config\switch_tables.toml") $WorkDir -Force
 
+# Code patches (mods\code, see the README): applied to a copy of the
+# executable, which is then what gets recompiled (and what the game loads).
+# Without any, the copy is removed and the plain executable is used.
+$modCodeDir = Join-Path $Root "mods\code"
+$xexMod = Join-Path $WorkDir "default_mod.xex"
+$codePatches = @(Get-ChildItem -Path $modCodeDir -Filter "*.txt" -File -ErrorAction SilentlyContinue)
+if ($codePatches.Count -gt 0) {
+    Run $vrTool @("patch", $xexDec, $xexMod, $modCodeDir) "Applying the code patches in mods\code"
+    $xexForRecomp = $xexMod
+} else {
+    if (Test-Path $xexMod) { Remove-Item -Force $xexMod; Info "No code patches in mods\code any more - recompiling the original code" }
+    $xexForRecomp = $xexDec
+}
+
 # Recompiler optimization preset (see config\vampirerain.toml). The copy in
 # work\ gets the preset's values, so changing -RecompOpt regenerates the code.
 $optValues = @{
@@ -269,7 +286,9 @@ $optValues = @{
 }[$RecompOpt]
 $toml = Get-Content (Join-Path $Root "config\vampirerain.toml")
 $toml = $toml | ForEach-Object {
-    if ($_ -match '^\s*([a-z_]+)\s*=\s*(true|false)\s*$' -and $optValues.ContainsKey($matches[1])) {
+    if ($_ -match '^\s*file_path\s*=') {
+        'file_path = "{0}"' -f (Split-Path $xexForRecomp -Leaf)
+    } elseif ($_ -match '^\s*([a-z_]+)\s*=\s*(true|false)\s*$' -and $optValues.ContainsKey($matches[1])) {
         "{0} = {1}" -f $matches[1], ($(if ($optValues[$matches[1]]) { "true" } else { "false" }))
     } else { $_ }
 }
@@ -282,7 +301,7 @@ Info "Recompiler optimizations: $RecompOpt"
 Step "Recompiling the game code (PowerPC -> C++)"
 
 $stamp = Join-Path $RecompDir ".inputs"
-$inputs = @($xexDec, (Join-Path $WorkDir "vampirerain.toml"), (Join-Path $WorkDir "switch_tables.toml"), $patch, $xrExe.FullName) |
+$inputs = @($xexForRecomp, (Join-Path $WorkDir "vampirerain.toml"), (Join-Path $WorkDir "switch_tables.toml"), $patch, $xrExe.FullName) |
     ForEach-Object { (Get-FileHash $_ -Algorithm SHA1).Hash }
 $inputsText = $inputs -join "`n"
 $upToDate = (Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $inputsText.Trim()) -and (Test-Path (Join-Path $RecompDir "ppc_recomp_shared.h"))
