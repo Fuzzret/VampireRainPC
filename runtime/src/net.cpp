@@ -15,9 +15,16 @@
 // - Sessions (lobbies): hosted sessions are advertised on the QoS port, and
 //   the game's session search asks the LAN (or the other test copies) for
 //   them; see "Sessions" below.
+//
+// Internet play (internet_play = 1): everything above goes through the tunnel
+// in net_tunnel.cpp instead of the PC's own sockets. The game's sockets
+// become the tunnel's ports, our XNADDR carries a virtual address, session
+// searches and QoS probes become tunnel requests to the join addresses (and
+// everyone they reach), and broadcasts go to every player the tunnel knows.
 #include "achievements.h"
 #include "kernel.h"
 #include "memory.h"
+#include "net_tunnel.h"
 #include "objects.h"
 #include "settings.h"
 #include "thread.h"
@@ -63,13 +70,44 @@ namespace
     bool g_netStarted = false;
     uint32_t g_localIp = 0;   // network byte order
     uint32_t g_testInstance = 0;
+    bool g_internet = false;  // internet play: the game's traffic goes through the tunnel
     std::map<uint32_t, HostSocket> g_sockets;
+    // Internet play: the game's sockets are tunnel ports.
+    struct VirtualSocket
+    {
+        uint16_t port = 0;        // 0 until bound
+        bool nonBlocking = false;
+    };
+    std::map<uint32_t, VirtualSocket> g_virtualSockets;
     uint32_t g_nextSocket = 0x100;
     std::atomic<int> g_logBudget{ 400 };
 
 #define NETLOG(...) do { if (g_logBudget.fetch_sub(1) > 0) LOG(__VA_ARGS__); } while (0)
 
     uint32_t TestIp(uint32_t n) { return htonl(0x7F000000u | n); } // 127.0.0.n
+
+    std::vector<uint8_t> AnswerProbe(const uint8_t* buf, size_t n); // QoS and search requests (below)
+
+    // Internet play: opens the tunnel. False (LAN play instead) if it can't.
+    bool StartInternet()
+    {
+        const settings::Settings& st = settings::Get();
+        tunnel::Config c;
+        c.port = uint16_t(st.internetPort);
+        c.join = tunnel::SplitAddressList(st.joinAddress);
+        c.password = st.internetPassword;
+        c.upnp = st.upnp;
+        c.log = [](const std::string& line) { LOG("%s", line.c_str()); };
+        if (!tunnel::Start(c))
+        {
+            LOG("[net] internet play couldn't start; using LAN play");
+            return false;
+        }
+        tunnel::SetRequestHandler([](const uint8_t* d, size_t n) { return AnswerProbe(d, n); });
+        g_internet = true;
+        g_localIp = htonl(tunnel::LocalAddress());
+        return true;
+    }
 
     void StartNet()
     {
@@ -81,6 +119,8 @@ namespace
         WSADATA wsa;
         WSAStartup(MAKEWORD(2, 2), &wsa);
 #endif
+        if (settings::Get().internetPlay && StartInternet())
+            return;
         g_testInstance = settings::Get().lanTestInstance;
         if (g_testInstance)
         {
@@ -184,6 +224,44 @@ namespace
 
     std::vector<uint8_t> BuildAdverts(); // sessions this copy hosts (below)
 
+    // Answers a session search ("VRS1") or a QoS probe ("VRQ1"); empty if
+    // it's neither. Used by the LAN QoS port and by the internet tunnel.
+    std::vector<uint8_t> AnswerProbe(const uint8_t* buf, size_t n)
+    {
+        if (n >= 4 && memcmp(buf, "VRS1", 4) == 0) // session search
+        {
+            auto reply = BuildAdverts();
+            uint32_t count;
+            memcpy(&count, reply.data() + 4, 4);
+            if (count)
+                NETLOG("[net] session search answered with %u session(s)", count);
+            return reply;
+        }
+        if (n < 16 || memcmp(buf, "VRQ1", 4) != 0)
+            return {};
+        uint64_t kid;
+        memcpy(&kid, buf + 4, 8);
+        std::vector<uint8_t> reply(11);
+        memcpy(reply.data(), "VRQ2", 4);
+        memcpy(reply.data() + 4, buf + 12, 4); // nonce
+        uint16_t len = 0;
+        uint8_t enabled = 0;
+        {
+            std::lock_guard lock(g_qosMutex);
+            auto it = g_qosListen.find(kid);
+            if (it != g_qosListen.end())
+            {
+                enabled = it->second.enabled ? 1 : 0;
+                len = uint16_t(std::min<size_t>(it->second.data.size(), 1400 - 11));
+                reply.insert(reply.end(), it->second.data.begin(), it->second.data.begin() + len);
+            }
+        }
+        reply[8] = enabled;
+        memcpy(reply.data() + 9, &len, 2);
+        NETLOG("[net] QoS probe answered (%s, %u bytes)", enabled ? "listening" : "not listening", len);
+        return reply;
+    }
+
     void QosServer()
     {
         ProfileRegisterCurrentThread("lan qos");
@@ -197,46 +275,20 @@ namespace
             socklen_t fl = sizeof(from);
 #endif
             int n = recvfrom(g_qosSocket, reinterpret_cast<char*>(buf), sizeof(buf), 0, reinterpret_cast<sockaddr*>(&from), &fl);
-            if (n >= 4 && memcmp(buf, "VRS1", 4) == 0) // session search
-            {
-                if (g_testInstance && from.sin_addr.s_addr == g_localIp)
-                    continue;
-                auto reply = BuildAdverts();
+            if (n <= 0)
+                continue;
+            if (n >= 4 && memcmp(buf, "VRS1", 4) == 0 && g_testInstance && from.sin_addr.s_addr == g_localIp)
+                continue; // our own search
+            auto reply = AnswerProbe(buf, size_t(n));
+            if (!reply.empty())
                 sendto(g_qosSocket, reinterpret_cast<const char*>(reply.data()), int(reply.size()), 0, reinterpret_cast<sockaddr*>(&from), sizeof(from));
-                uint32_t count;
-                memcpy(&count, reply.data() + 4, 4);
-                if (count)
-                    NETLOG("[net] session search from %s: answered with %u session(s)", AddrStr(from).c_str(), count);
-                continue;
-            }
-            if (n < 16 || memcmp(buf, "VRQ1", 4) != 0)
-                continue;
-            uint64_t kid;
-            memcpy(&kid, buf + 4, 8);
-            uint8_t reply[1500];
-            memcpy(reply, "VRQ2", 4);
-            memcpy(reply + 4, buf + 12, 4); // nonce
-            uint16_t len = 0;
-            uint8_t enabled = 0;
-            {
-                std::lock_guard lock(g_qosMutex);
-                auto it = g_qosListen.find(kid);
-                if (it != g_qosListen.end())
-                {
-                    enabled = it->second.enabled ? 1 : 0;
-                    len = uint16_t(std::min<size_t>(it->second.data.size(), sizeof(reply) - 11));
-                    memcpy(reply + 11, it->second.data.data(), len);
-                }
-            }
-            reply[8] = enabled;
-            memcpy(reply + 9, &len, 2);
-            sendto(g_qosSocket, reinterpret_cast<const char*>(reply), 11 + len, 0, reinterpret_cast<sockaddr*>(&from), sizeof(from));
-            NETLOG("[net] QoS probe from %s answered (%s, %u bytes)", AddrStr(from).c_str(), enabled ? "listening" : "not listening", len);
         }
     }
 
     void StartQosServer()
     {
+        if (g_internet)
+            return; // the tunnel answers probes
         static std::once_flag once;
         std::call_once(once, [] {
             g_qosSocket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -299,6 +351,14 @@ GUEST_IMPORT(NetDll_socket)
         NETLOG("[net] socket(type %u, protocol %u) not supported", type, proto);
         RETURN(kSocketError);
     }
+    if (g_internet)
+    {
+        std::lock_guard lock(g_netMutex);
+        uint32_t id = g_nextSocket++;
+        g_virtualSockets[id] = {};
+        NETLOG("[net] socket %u (%s, internet)", id, proto == 254 ? "VDP" : "UDP");
+        RETURN(id);
+    }
     HostSocket h = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (h == HostSocket(INVALID_SOCKET))
         RETURN(kSocketError);
@@ -316,6 +376,14 @@ GUEST_IMPORT(NetDll_closesocket)
     HostSocket h = INVALID_SOCKET;
     {
         std::lock_guard lock(g_netMutex);
+        auto v = g_virtualSockets.find(ARG32(1));
+        if (v != g_virtualSockets.end())
+        {
+            if (v->second.port)
+                tunnel::Unbind(v->second.port);
+            g_virtualSockets.erase(v);
+            RETURN(0);
+        }
         auto it = g_sockets.find(ARG32(1));
         if (it != g_sockets.end())
         {
@@ -331,6 +399,19 @@ GUEST_IMPORT(NetDll_closesocket)
 GUEST_IMPORT(NetDll_bind)
 {
     // (caller, s, sockaddr*, namelen)
+    if (g_internet)
+    {
+        std::lock_guard lock(g_netMutex);
+        auto v = g_virtualSockets.find(ARG32(1));
+        if (v == g_virtualSockets.end() || !ARG32(2) || v->second.port)
+            RETURN(kSocketError);
+        uint16_t port = ntohs(FromGuest(ARG32(2)).sin_port);
+        bool ok = tunnel::Bind(port);
+        if (ok)
+            v->second.port = port;
+        NETLOG("[net] bind socket %u to internet port %u: %s", ARG32(1), port, ok ? "ok" : "in use");
+        RETURN(ok ? 0 : kSocketError);
+    }
     HostSocket h = Lookup(ARG32(1));
     if (h == HostSocket(INVALID_SOCKET) || !ARG32(2))
         RETURN(kSocketError);
@@ -345,6 +426,18 @@ GUEST_IMPORT(NetDll_bind)
 GUEST_IMPORT(NetDll_ioctlsocket)
 {
     // (caller, s, cmd, argp*)
+    if (g_internet)
+    {
+        std::lock_guard lock(g_netMutex);
+        auto v = g_virtualSockets.find(ARG32(1));
+        if (v == g_virtualSockets.end())
+            RETURN(kSocketError);
+        if (ARG32(2) == 0x8004667E && ARG32(3)) // FIONBIO
+            v->second.nonBlocking = Load32(ARG32(3)) != 0;
+        else if (ARG32(2) == 0x4004667F && ARG32(3)) // FIONREAD
+            Store32(ARG32(3), v->second.port ? uint32_t(tunnel::NextSize(v->second.port)) : 0);
+        RETURN(0);
+    }
     HostSocket h = Lookup(ARG32(1));
     if (h == HostSocket(INVALID_SOCKET))
         RETURN(kSocketError);
@@ -376,8 +469,30 @@ GUEST_IMPORT(NetDll_ioctlsocket)
 GUEST_IMPORT(NetDll_sendto)
 {
     // (caller, s, buf, len, flags, to*, tolen)
-    HostSocket h = Lookup(ARG32(1));
     uint32_t len = ARG32(3);
+    if (g_internet)
+    {
+        uint16_t port = 0;
+        {
+            std::lock_guard lock(g_netMutex);
+            auto v = g_virtualSockets.find(ARG32(1));
+            if (v == g_virtualSockets.end() || !ARG32(5))
+                RETURN(kSocketError);
+            if (!v->second.port && tunnel::Bind(v->second.port)) // sending binds a free port
+                NETLOG("[net] socket %u got internet port %u", ARG32(1), v->second.port);
+            port = v->second.port;
+        }
+        sockaddr_in to = FromGuest(ARG32(5));
+        uint32_t dest = IsBroadcast(to.sin_addr.s_addr) ? tunnel::kBroadcast : ntohl(to.sin_addr.s_addr);
+        bool ok = port && tunnel::SendTo(port, dest, ntohs(to.sin_port), GuestToHost(ARG32(2)), len);
+        static std::atomic<uint32_t> count{ 0 };
+        uint32_t c = ++count;
+        if (c <= 20 || (c & (c - 1)) == 0)
+            NETLOG("[net] internet send socket %u -> %s, %u bytes (#%u)%s", ARG32(1), AddrStr(to).c_str(), len, c, ok ? "" : " (no route yet)");
+        // A packet with nowhere to go yet is lost, as on a real network.
+        RETURN(port ? len : kSocketError);
+    }
+    HostSocket h = Lookup(ARG32(1));
     if (h == HostSocket(INVALID_SOCKET) || !ARG32(5))
         RETURN(kSocketError);
     sockaddr_in to = FromGuest(ARG32(5));
@@ -411,6 +526,39 @@ GUEST_IMPORT(NetDll_sendto)
 GUEST_IMPORT(NetDll_recvfrom)
 {
     // (caller, s, buf, len, flags, from*, fromlen*)
+    if (g_internet)
+    {
+        uint16_t port = 0;
+        bool nonBlocking = false;
+        {
+            std::lock_guard lock(g_netMutex);
+            auto v = g_virtualSockets.find(ARG32(1));
+            if (v == g_virtualSockets.end())
+                RETURN(kSocketError);
+            port = v->second.port;
+            nonBlocking = v->second.nonBlocking;
+        }
+        if (!port)
+            RETURN(kSocketError);
+        uint32_t fromIp = 0;
+        uint16_t fromPort = 0;
+        int r = tunnel::RecvFrom(port, GuestToHost(ARG32(2)), ARG32(3), fromIp, fromPort, nonBlocking ? 0 : -1);
+        if (r < 0)
+            RETURN(kSocketError); // "would block" (or the socket was closed)
+        sockaddr_in from = {};
+        from.sin_family = AF_INET;
+        from.sin_addr.s_addr = htonl(fromIp);
+        from.sin_port = htons(fromPort);
+        if (ARG32(5))
+            ToGuest(ARG32(5), from);
+        if (ARG32(6))
+            Store32(ARG32(6), 16);
+        static std::atomic<uint32_t> count{ 0 };
+        uint32_t c = ++count;
+        if (c <= 20 || (c & (c - 1)) == 0)
+            NETLOG("[net] internet receive socket %u <- %s, %d bytes (#%u)", ARG32(1), AddrStr(from).c_str(), r, c);
+        RETURN(uint32_t(r));
+    }
     HostSocket h = Lookup(ARG32(1));
     if (h == HostSocket(INVALID_SOCKET))
         RETURN(kSocketError);
@@ -517,6 +665,48 @@ GUEST_IMPORT(NetDll_XNetQosLookup)
         NETLOG("[net] QoS lookup %u/%u: %s key %016llX", i + 1, n, AddrStr(t.addr).c_str(), (unsigned long long)t.kid);
     }
     std::thread([q, n, size, targets, hEvent] {
+        if (g_internet)
+        {
+            // The probes go through the tunnel to each target's virtual address.
+            for (uint32_t i = 0; i < n; i++)
+            {
+                uint32_t info = q + 8 + i * 24;
+                uint8_t probe[16];
+                memcpy(probe, "VRQ1", 4);
+                memcpy(probe + 4, &targets[i].kid, 8);
+                uint32_t nonce = 0x5652u ^ (i * 2654435761u);
+                memcpy(probe + 12, &nonce, 4);
+                auto replies = tunnel::Request(ntohl(targets[i].addr.sin_addr.s_addr), std::vector<uint8_t>(probe, probe + 16), 1000, 1);
+                Store16(info + 2, 1);
+                const std::vector<uint8_t>* reply = replies.empty() ? nullptr : &replies[0].data;
+                if (reply && reply->size() >= 11 && memcmp(reply->data(), "VRQ2", 4) == 0)
+                {
+                    uint16_t len;
+                    memcpy(&len, reply->data() + 9, 2);
+                    len = std::min<uint16_t>(len, uint16_t(reply->size() - 11));
+                    uint32_t dataAddr = q + size + i * 1400;
+                    memcpy(GuestToHost(dataAddr), reply->data() + 11, len);
+                    auto rtt = uint16_t(std::min<uint32_t>(replies[0].milliseconds, 65535));
+                    Store16(info + 4, 1);
+                    Store16(info + 6, len);
+                    Store32(info + 8, len ? dataAddr : 0);
+                    Store16(info + 12, rtt);
+                    Store16(info + 14, rtt);
+                    Store32(info + 16, 2000000); // 2 Mbit/s up and down: plenty for this game
+                    Store32(info + 20, 2000000);
+                    Store8(info, uint8_t(0x01 | 0x02 | ((*reply)[8] ? 0 : 0x04) | (len ? 0x08 : 0)));
+                    NETLOG("[net] QoS reply over the internet from %s: %u bytes, %u ms", AddrStr(targets[i].addr).c_str(), len, rtt);
+                }
+                else
+                {
+                    Store8(info, 0x01);
+                    NETLOG("[net] QoS: no reply over the internet from %s", AddrStr(targets[i].addr).c_str());
+                }
+                Store32(q + 4, n - i - 1);
+            }
+            SignalGuestEvent(hEvent);
+            return;
+        }
         HostSocket s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (g_testInstance)
         {
@@ -726,6 +916,36 @@ namespace
         StartNet();
         StartQosServer(); // so this copy answers searches too
         std::vector<Advert> found;
+        auto add = [&](std::vector<Advert>& got) {
+            for (auto& a : got)
+            {
+                bool dup = false, mine = false;
+                for (auto& f : found)
+                    dup |= memcmp(f.info, a.info, 8) == 0;
+                {
+                    std::lock_guard lock(g_sessionMutex);
+                    for (auto& [o, ss] : g_sessions)
+                        mine |= ss.host && memcmp(ss.info, a.info, 8) == 0;
+                }
+                if (!dup && !mine)
+                    found.push_back(std::move(a));
+            }
+        };
+        if (g_internet)
+        {
+            // The join addresses and every player reachable through them.
+            auto replies = tunnel::Request(tunnel::kBroadcast, { 'V', 'R', 'S', '1' }, 600, 64);
+            for (auto& r : replies)
+            {
+                std::vector<Advert> got;
+                if (ParseAdverts(r.data.data(), r.data.size(), got))
+                {
+                    NETLOG("[net] internet search: %zu session(s) from player %08X (%u ms)", got.size(), r.from, r.milliseconds);
+                    add(got);
+                }
+            }
+            return found;
+        }
         HostSocket s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (s == HostSocket(INVALID_SOCKET))
             return found;
@@ -785,20 +1005,8 @@ namespace
             std::vector<Advert> got;
             if (!ParseAdverts(buf, size_t(r), got))
                 continue;
-            for (auto& a : got)
-            {
-                bool dup = false, mine = false;
-                for (auto& f : found)
-                    dup |= memcmp(f.info, a.info, 8) == 0;
-                {
-                    std::lock_guard lock(g_sessionMutex);
-                    for (auto& [o, ss] : g_sessions)
-                        mine |= ss.host && memcmp(ss.info, a.info, 8) == 0;
-                }
-                if (!dup && !mine)
-                    found.push_back(std::move(a));
-            }
             NETLOG("[net] search reply from %s: %zu session(s)", AddrStr(from).c_str(), got.size());
+            add(got);
         }
         closesocket(s);
         return found;

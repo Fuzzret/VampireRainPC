@@ -56,6 +56,9 @@ Without `--verbose` it holds startup, settings, warnings and errors only.
 | `src/achievements.*` | Achievement list from the XEX's title resource (XDBF), unlocks from `XUserWriteAchievements` (XGI message 0xB0008 in `net.cpp`), saved to `<data>/achievements.txt`; the popup and Achievements tab are in `overlay.cpp` |
 | `src/video.cpp` | `Vd*` functions + GPU stand-in (ring-buffer read-pointer echo, 60 Hz vblank, 120 Hz in 60 fps logic mode) |
 | `src/logic_rate.*` | Experimental 60 fps game logic: vblank rate, timing fixes held at their 60 fps values, and a finder that counts the game's reads of frame-rate values with data breakpoints |
+| `src/net.cpp` | The game's network calls (sockets, XNet, QoS, sessions) over LAN, or over the internet tunnel |
+| `src/net_tunnel.*` | Internet play: the game's traffic over one UDP port, virtual addresses, relaying, UPnP |
+| `tools/relay/` | `VampireRainRelay` (passes packets between players) and `tunnel_test` (tests for the tunnel, run with `tunnel_test.sh`) |
 | `src/audio.cpp` | XAudio driver callback at console rate (no output yet), XMA contexts |
 | `src/stubs.cpp` | **Generated** logged stubs for the 28 imports not implemented yet |
 | `src/guest_checks.h` | Force-included into generated code: reports indirect calls to unknown functions |
