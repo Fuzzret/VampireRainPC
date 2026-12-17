@@ -934,10 +934,12 @@ namespace overlay
             }
             if (idle && g_captureRow < 0 && !g_quitAsked)
             {
+                // Pages in tab order: Settings, Controls, Achievements.
+                constexpr int kPages = int(Page::Achievements) + 1;
                 if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false))
-                    g_pageRequest = g_page == Page::Settings ? int(Page::Controls) : int(Page::Settings);
+                    g_pageRequest = (int(g_page) + kPages - 1) % kPages;
                 if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false))
-                    g_pageRequest = g_page == Page::Controls ? int(Page::Settings) : int(Page::Controls);
+                    g_pageRequest = (int(g_page) + 1) % kPages;
             }
 
             float fs = ImGui::GetFontSize();
@@ -960,7 +962,8 @@ namespace overlay
                     auto tabFlags = [](Page p) {
                         return g_pageRequest == int(p) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
                     };
-                    ImGuiTabItemFlags settingsFlags = tabFlags(Page::Settings), controlsFlags = tabFlags(Page::Controls);
+                    ImGuiTabItemFlags settingsFlags = tabFlags(Page::Settings), controlsFlags = tabFlags(Page::Controls),
+                                      achievementsFlags = tabFlags(Page::Achievements);
                     g_pageRequest = -1;
                     if (ImGui::BeginTabItem("Settings", nullptr, settingsFlags))
                     {
@@ -974,7 +977,7 @@ namespace overlay
                         DrawControlsPage();
                         ImGui::EndTabItem();
                     }
-                    if (ImGui::BeginTabItem("Achievements"))
+                    if (ImGui::BeginTabItem("Achievements", nullptr, achievementsFlags))
                     {
                         g_page = Page::Achievements;
                         DrawAchievementsPage();

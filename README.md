@@ -89,9 +89,10 @@ Other options:
   default; `full` goes further and may be faster still, but is less tested, so
   try it and switch back if anything misbehaves; `off` turns these
   optimizations off. Changing it recompiles the game.
-- `-Clean` deletes the intermediate build folders (`recomp_out\`, the build
-  folders and `work\default_dec.xex`) once `VampireRain.exe` is built, which
-  frees several gigabytes. The next build has to redo those steps.
+- `-Clean` deletes the intermediate build folders (`recomp_out\` and the
+  build folders) once `VampireRain.exe` is built, which frees several
+  gigabytes. The next build has to redo those steps. The `work` folder stays,
+  because the game loads `work\default_dec.xex` every time it starts.
 - `-NoOverlay` builds without the in-game menu and uses the earlier Windows
   dialogs instead.
 
@@ -264,6 +265,7 @@ order. A data patch that points into the game's code is refused with a note
 to move it to `mods\code`. Code patches should keep branches inside the same
 function: the recompiler's function list (`config\vampirerain.toml`) isn't
 changed by them.
+
 ### 60 fps game logic (experimental)
 
 Normally the game runs its logic at 30 frames a second and the extra frames
@@ -351,6 +353,7 @@ To try internet play on one PC, start two copies with their own data folders
 and put `127.0.0.1:3078` as its address to join. The same settings are in
 `settings.ini` under `[network]`: `internet_play`, `internet_port`,
 `join_address`, `internet_password` and `upnp`.
+
 ## Steam Deck and Linux
 
 There is no native Linux build. The Windows build runs through Proton (Steam's
@@ -360,8 +363,9 @@ Wine), on a Steam Deck or a desktop Linux PC.
 2. Copy these from the repository folder to the Deck, keeping them side by side
    in one folder: `VampireRain.exe`, `dxcompiler.dll` and `dxil.dll` (if the
    builder put them there), the `Vampire Rain (USA, Europe)` folder, and
-   `work\default_dec.xex` (inside a `work` folder). Copy `userdata\` too to keep
-   your saves and settings.
+   `work\default_dec.xex` (inside a `work` folder, with `work\default_mod.xex`
+   if you use code mods). Copy `userdata\` too to keep your saves, settings and
+   achievements, and `mods\` if you use mods.
 3. In Steam (desktop mode), use Games > Add a Non-Steam Game, pick
    `VampireRain.exe`, then in its Properties > Compatibility tick "Force the use
    of a specific Steam Play compatibility tool" and pick a recent Proton.
