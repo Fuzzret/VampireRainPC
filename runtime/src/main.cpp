@@ -9,9 +9,12 @@
 //   --trace  log every call to an implemented kernel function (implies --verbose)
 //   --software-gpu  render on the CPU instead of with Direct3D 12 (slow)
 //   --launcher / --no-launcher  show / skip the settings window at startup
+//   --list-files  write the game files the game opens to mods\opened_files.txt
+//   --record-sounds  start with sound recording on (F9 toggles it; see sound_mods.h)
 
 #include "kernel.h"
 #include "memory.h"
+#include "mods.h"
 #include "objects.h"
 #include "thread.h"
 #include "xma.h"
@@ -156,12 +159,13 @@ int main(int argc, char** argv)
     std::string xexPath = "work/default_dec.xex";
     std::string dataDir = "userdata";
     bool forceLauncher = false, skipLauncher = false;
+    bool listFiles = false, recordSounds = false, xexGiven = false;
 
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
         if (a == "--game" && i + 1 < argc) gameDir = argv[++i];
-        else if (a == "--xex" && i + 1 < argc) xexPath = argv[++i];
+        else if (a == "--xex" && i + 1 < argc) { xexPath = argv[++i]; xexGiven = true; }
         else if (a == "--data" && i + 1 < argc) dataDir = argv[++i];
         else if (a == "--trace") g_trace = g_verbose = true;
         else if (a == "--verbose") g_verbose = true;
@@ -179,6 +183,8 @@ int main(int argc, char** argv)
         else if (a == "--software-gpu") gpu::g_softwareGpu = true;
         else if (a == "--launcher") forceLauncher = true;
         else if (a == "--no-launcher") skipLauncher = true;
+        else if (a == "--list-files") listFiles = true;
+        else if (a == "--record-sounds") recordSounds = true;
         else
         {
             const char* usage = "Options:\n"
@@ -189,7 +195,9 @@ int main(int argc, char** argv)
                                 "  --verbose        detailed log\n"
                                 "  --console        show the log in a console window\n"
                                 "  --trace          log every system call (very large log)\n"
-                                "  --software-gpu   render on the CPU (slow)";
+                                "  --software-gpu   render on the CPU (slow)\n"
+                                "  --list-files     list the game files opened in mods\\opened_files.txt\n"
+                                "  --record-sounds  save each sound played to mods\\dump\\sounds (F9 toggles)";
 #ifdef _WIN32
             MessageBoxA(nullptr, (std::string("Unknown option: ") + a + "\n\n" + usage).c_str(), "Vampire Rain", MB_ICONINFORMATION);
 #else
@@ -215,6 +223,11 @@ int main(int argc, char** argv)
                 if (fs::path(xexPath).is_relative()) xexPath = (root / xexPath).string();
                 if (fs::path(dataDir).is_relative()) dataDir = (root / dataDir).string();
                 fs::current_path(root, ec); // runtime.log goes next to the game files
+                // With code patches (mods\code), build.ps1 recompiles from
+                // work\default_mod.xex; load that copy so data and code agree.
+                fs::path modXex = fs::path(xexPath).parent_path() / "default_mod.xex";
+                if (!xexGiven && fs::is_regular_file(modXex, ec))
+                    xexPath = modXex.string();
                 break;
             }
         }
@@ -253,6 +266,7 @@ int main(int argc, char** argv)
     xma::Init();
 
     vfs::Init(gameDir, dataDir);
+    mods::Init(listFiles, recordSounds);
     StartTimeStampBundleThread();
 #ifdef _WIN32
     // 1 ms timer resolution: the game's short sleeps and timed waits are

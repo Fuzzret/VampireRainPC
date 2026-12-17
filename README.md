@@ -29,6 +29,8 @@ the executable on your computer.
 - In-game menu (Esc) for display, control and online settings, drawn inside the
   game window; the settings window from earlier versions is still there with
   `--launcher`
+- Mods: replacement textures, sounds and game files (models, levels and so
+  on), and patches to the game's data and code (see [Mods](#mods))
 
 ## Requirements
 
@@ -86,6 +88,9 @@ Other options:
 - `-NoOverlay` builds without the in-game menu and uses the earlier Windows
   dialogs instead.
 
+The `-Clean`, `-Force` and other options keep your `mods` folder; code
+patches in `mods\code` are applied each time the game code is recompiled.
+
 The in-game menu uses [Dear ImGui](https://github.com/ocornut/imgui) (MIT
 licence), which the builder downloads at a tested commit.
 
@@ -121,12 +126,29 @@ change, which makes the startup take longer once.
 | D-pad | Arrow keys or 1-4 |
 | Menu (settings, controls, quit) | Esc |
 | Save textures for modding / reload mods | F11 / F10 |
+| Record sounds for modding (on/off) | F9 |
 
 All of these can be changed on the Controls tab of the in-game menu (Esc). Display mode, window size,
 frame rate, vsync, anti-aliasing and controls change at once; render
 resolution, aspect ratio and player name the next time the game starts.
 
-### Texture mods
+### Mods
+
+Everything goes in the `mods` folder next to `VampireRain.exe` (made on the
+first start):
+
+| Folder | What goes in it | When it's used |
+|---|---|---|
+| `mods\textures` | Replacement textures | At start, or F10 |
+| `mods\sounds` | Replacement sounds (`.wav`) | At start, or F10 |
+| `mods\files` | Replacement or extra game files: models, levels, anything on the disc | Each time the game opens the file |
+| `mods\patches` | Changes to the game's data (numbers, tables, text) | At every start |
+| `mods\code` | Changes to the game's code (instructions) | When you run `build.ps1` again |
+
+`runtime.log` lists every texture, sound, file and patch that was used, and
+anything that couldn't be.
+
+#### Texture mods
 
 Replacement textures go in `mods\textures` (next to `VampireRain.exe`; the
 folder is made on the first start). Each texture is named by a 16-digit code
@@ -146,6 +168,88 @@ other than colour (normal maps, masks), and the game reads them as saved.
 Render targets (reflections, the screen itself) and cube maps can't be
 replaced. `runtime.log` lists each replacement used, and any file that
 couldn't be loaded.
+
+#### Game file mods (models, levels and other files)
+
+`mods\files` is laid over the extracted game folder (`Vampire Rain (USA,
+Europe)\`): a file at the same path inside it is used instead of the game's,
+and a file the game doesn't have is added. Names aren't case-sensitive. For
+example, to replace `Vampire Rain (USA, Europe)\<folder>\<file>`, save your
+version as `mods\files\<folder>\<file>`. The game folder itself is
+never changed, so deleting a file from `mods\files` puts the original back.
+
+To find out which file holds what, start the game with `--list-files`: every
+game file it opens is written to `mods\opened_files.txt` in the order it was
+first opened, so you can play up to the thing you want to change and look at
+the end of the list.
+
+The files are in the game's own formats. This project doesn't include
+editors or converters for them: changed files have to be made with tools for
+those formats, and kept the same format the game expects.
+
+#### Sound mods
+
+Sounds are replaced by recording them first, the same way as textures:
+
+1. Press **F9** in game (or start with `--record-sounds`). Each sound the
+   game plays is saved to `mods\dump\sounds` as a `.wav` named by a 16-digit
+   code worked out from the game's own sound data (e.g.
+   `5c1d0e9a7b3f2a64.wav`). Press F9 again to stop. Music and long sounds
+   that the game streams from the disc in pieces are saved as one file per
+   piece.
+2. Edit the one you want, or make a new sound, and save it into
+   `mods\sounds` as a `.wav` (16-bit or 32-bit float; any sample rate, mono
+   or stereo), keeping the 16-digit code at the start of the name, e.g.
+   `5c1d0e9a7b3f2a64_scream.wav`.
+3. Press **F10** in game to load the folder again (it reloads textures too),
+   or restart.
+
+The game still decides when a sound starts, loops and stops, so a replacement
+plays for as long as the original: a longer one is cut off and a shorter one
+is followed by silence. Keep the length of the recorded file and edit within
+it for the best result. A sound that was cut short while recording (because
+the game stopped it) is saved again the next time it plays for longer.
+
+#### Patches (data and code)
+
+Patches are text files that change bytes in the game's executable. Data
+patches (`mods\patches`) are applied every time the game starts. Code is
+different: the game's code was recompiled to C++ when you built the game, so
+changing its instructions in memory does nothing. Code patches go in
+`mods\code` and are applied to a copy of the executable
+(`work\default_mod.xex`) before it is recompiled, so run `build.ps1` again
+after adding, changing or removing one (only the recompile and compile steps
+run again). The game loads that copy when it exists.
+
+Both use the same format, one change per line, with addresses as shown by a
+disassembler such as Ghidra or IDA for `default.xex`:
+
+```
+# Lines starting with # or ; are comments.
+name = Faster reload
+
+# Bytes to write, in hex, as the console stores them (big-endian):
+82012340: 3F 80 00 00
+
+# Only if the bytes there are 3F800000 now (recommended):
+82012340: 3F800000 -> 3FC00000
+
+# A typed value (u8 u16 u32 u64 s8 s16 s32 s64 f32 f64):
+f32 82012344 = 1.0 -> 1.5
+u32 82012348 = 100
+
+# An instruction (mods\code only), here replaced with a nop:
+u32 8210ABCC = 0x7C0802A6 -> 0x60000000
+```
+
+A file is applied whole or not at all. If an expected value doesn't match, or
+an address is outside the executable, none of that file's changes are made:
+for data patches `runtime.log` says why and the game starts without it; for
+code patches the build stops with the reason. Files are applied in name
+order. A data patch that points into the game's code is refused with a note
+to move it to `mods\code`. Code patches should keep branches inside the same
+function: the recompiler's function list (`config\vampirerain.toml`) isn't
+changed by them.
 
 ### LAN play
 

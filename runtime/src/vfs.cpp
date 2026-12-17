@@ -7,6 +7,7 @@
 #include <cctype>
 #include <map>
 #include <mutex>
+#include <set>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -18,6 +19,9 @@ namespace
     std::mutex g_linkMutex;
     std::map<std::string, std::string> g_symlinks; // lower-case link -> target
     std::map<std::string, fs::path> g_mounts;      // lower-case "root:" -> host folder
+    fs::path g_modFilesDir;                        // mods\files, if it has anything in it
+    std::mutex g_modLogMutex;
+    std::set<std::string> g_modLogged;             // mod files already named in the log
 
     std::string Lower(std::string s)
     {
@@ -118,6 +122,19 @@ namespace vfs
 
     fs::path DataDir() { return g_dataDir; }
 
+    void SetModFiles(const fs::path& dir)
+    {
+        std::error_code ec;
+        size_t count = 0;
+        for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+            if (it->is_regular_file(ec))
+                count++;
+        // An empty folder costs nothing: disc lookups skip it entirely.
+        g_modFilesDir = count ? fs::absolute(dir, ec) : fs::path();
+        if (count)
+            LOG("[mods] %zu files in %s replace or add to the game's files", count, dir.string().c_str());
+    }
+
     void AddSymlink(const std::string& link, const std::string& target)
     {
         std::lock_guard lock(g_linkMutex);
@@ -183,6 +200,32 @@ namespace vfs
                 fs::create_directories(root, ec);
             }
             r.host = JoinCaseInsensitive(root, rel);
+            if (d.game)
+            {
+                r.game = true;
+                r.relative = rel;
+                while (!r.relative.empty() && r.relative[0] == '\\')
+                    r.relative.erase(0, 1);
+                if (!g_modFilesDir.empty())
+                {
+                    fs::path mod = JoinCaseInsensitive(g_modFilesDir, rel);
+                    std::error_code ec;
+                    if (fs::is_regular_file(mod, ec))
+                    {
+                        r.host = mod;
+                        r.fromMod = true;
+                        std::lock_guard lock(g_modLogMutex);
+                        if (g_modLogged.insert(Lower(r.relative)).second)
+                            LOG("[mods] using mods\\files\\%s", r.relative.c_str());
+                    }
+                    else if (fs::is_directory(mod, ec))
+                    {
+                        r.modDir = mod;
+                        if (!fs::exists(r.host, ec))
+                            r.host = mod; // a folder only the mod has
+                    }
+                }
+            }
             return r;
         }
 

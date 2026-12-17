@@ -49,6 +49,7 @@ Without `--verbose` it holds startup, settings, warnings and errors only.
 | `src/objects.*` | Events, semaphores, timers, handles, waiting |
 | `src/xboxkrnl.cpp` | Kernel functions: memory, threads, sync, TLS, critical sections, strings, time, XEX |
 | `src/kernel_file.cpp` + `src/vfs.*` | File I/O; maps `game:\`, `d:\`, `\Device\Cdrom0` to the disc folder |
+| `src/mods.*`, `src/sound_mods.*`, `src/mod_patch_format.h` | Mods folder: data patches, replacement files (`mods\files`, looked up by `vfs`), sound recording and replacement (hooked into `xma.cpp`), and the patch file parser shared with `vr_tool patch` |
 | `src/format.cpp` | `sprintf` / `vsprintf` / `_vsnprintf` / `DbgPrint` over guest varargs |
 | `src/xam.cpp` | Controller input (XInput), user profile, UI, content, network (offline) |
 | `src/video.cpp` | `Vd*` functions + GPU stand-in (ring-buffer read-pointer echo, 60 Hz vblank) |
