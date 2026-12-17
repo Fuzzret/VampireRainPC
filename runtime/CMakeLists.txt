@@ -34,7 +34,9 @@ if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     # applied): exceptions are needed for ExTerminateThread, and the generated
     # code must always be optimized.
     target_compile_options(guest_code PUBLIC "/clang:-march=${VR_ARCH}" /EHsc)
-    target_compile_options(guest_code PRIVATE /clang:-fno-strict-aliasing -Wno-everything "/FI${GUEST_CHECKS}" /O2)
+    # /Gw puts each global in its own section so the linker can drop unused
+    # ones, like /Gy (part of /O2) does for functions.
+    target_compile_options(guest_code PRIVATE /clang:-fno-strict-aliasing -Wno-everything "/FI${GUEST_CHECKS}" /O2 /Gw)
 else()
     target_compile_options(guest_code PUBLIC "-march=${VR_ARCH}")
     target_compile_options(guest_code PRIVATE -fno-strict-aliasing -w -include "${GUEST_CHECKS}"
@@ -132,12 +134,44 @@ if(VR_HAVE_FFMPEG)
 endif()
 
 if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-    target_compile_options(VampireRain PRIVATE /EHsc $<$<NOT:$<CONFIG:Debug>>:/O2>)
+    target_compile_options(VampireRain PRIVATE /EHsc $<$<NOT:$<CONFIG:Debug>>:/O2 /Gw>)
+    # Drop unreferenced code and data and merge identical functions. These
+    # are the linker's defaults without /DEBUG; spelled out so a build with
+    # debug info (RelWithDebInfo) stays as small.
+    target_link_options(VampireRain PRIVATE $<$<NOT:$<CONFIG:Debug>>:/OPT:REF /OPT:ICF>)
+endif()
+
+# ---------------------------------------------------------------------------
+# In-game menu (Dear ImGui, MIT license), drawn by the D3D12 renderer. Without
+# it the Esc menu falls back to the Windows dialogs.
+# ---------------------------------------------------------------------------
+set(IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../deps/imgui" CACHE PATH "Dear ImGui source folder")
+option(VR_OVERLAY "Draw the Esc menu inside the game (needs Dear ImGui)" ON)
+if(WIN32 AND VR_OVERLAY AND EXISTS "${IMGUI_DIR}/imgui.cpp" AND EXISTS "${IMGUI_DIR}/backends/imgui_impl_dx12.cpp")
+    add_library(imgui STATIC
+        "${IMGUI_DIR}/imgui.cpp" "${IMGUI_DIR}/imgui_draw.cpp" "${IMGUI_DIR}/imgui_tables.cpp"
+        "${IMGUI_DIR}/imgui_widgets.cpp"
+        "${IMGUI_DIR}/backends/imgui_impl_win32.cpp" "${IMGUI_DIR}/backends/imgui_impl_dx12.cpp")
+    target_include_directories(imgui PUBLIC "${IMGUI_DIR}" "${IMGUI_DIR}/backends")
+    # No demo window, no imgui.ini next to the game, and the DX12 backend
+    # compiles its two tiny shaders with d3dcompiler.
+    target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_OBSOLETE_FUNCTIONS
+                                      # the menu reads the controller itself (overlay.cpp FeedGamepad)
+                                      IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        target_compile_options(imgui PRIVATE /EHsc /O2 /Gw -Wno-everything)
+    endif()
+    target_link_libraries(imgui PUBLIC d3d12 dxgi d3dcompiler dwmapi)
+    target_link_libraries(VampireRain PRIVATE imgui)
+    target_compile_definitions(VampireRain PRIVATE VR_HAVE_IMGUI)
+    message(STATUS "In-game menu: Dear ImGui from ${IMGUI_DIR}")
+else()
+    message(STATUS "In-game menu off (VR_OVERLAY=${VR_OVERLAY}, Dear ImGui at '${IMGUI_DIR}'); Esc opens the Windows dialogs")
 endif()
 
 if(WIN32)
     target_compile_definitions(VampireRain PRIVATE _CRT_SECURE_NO_WARNINGS)
-    target_link_libraries(VampireRain PRIVATE xinput9_1_0 user32 gdi32 d3d12 dxgi xaudio2 ole32 winmm windowscodecs)
+    target_link_libraries(VampireRain PRIVATE xinput9_1_0 user32 gdi32 d3d12 dxgi xaudio2 ole32 oleaut32 ws2_32 winmm windowscodecs synchronization)
     # The DXC shader compiler (much faster than the built-in fxc) is loaded
     # from beside the exe; copy it from the Windows SDK if the build prompt
     # knows where that is. Without it the runtime falls back to fxc.
@@ -180,4 +214,16 @@ if(WIN32)
 else()
     find_package(Threads REQUIRED)
     target_link_libraries(VampireRain PRIVATE Threads::Threads)
+endif()
+
+# ---------------------------------------------------------------------------
+# Internet play relay (tools/relay): passes packets between players so nobody
+# has to open a port on their own router. Needs no game files.
+# ---------------------------------------------------------------------------
+add_executable(VampireRainRelay "${CMAKE_CURRENT_SOURCE_DIR}/src/net_tunnel.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/tools/relay/relay.cpp")
+target_include_directories(VampireRainRelay PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(WIN32)
+    target_link_libraries(VampireRainRelay PRIVATE ws2_32 ole32 oleaut32)
+else()
+    target_link_libraries(VampireRainRelay PRIVATE Threads::Threads)
 endif()

@@ -15,6 +15,7 @@
 #include "settings.h"
 #include "gpu.h"
 #include "d3d12/d3d12_backend.h"
+#include "logic_rate.h"
 
 #include "xenia/gpu/register_file.h"
 
@@ -24,7 +25,27 @@
 #include <mutex>
 #include <thread>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <immintrin.h>
+#endif
+
 void WriteVideoMode(uint32_t p);
+
+// Bumped whenever the game writes the ring buffer's write pointer (see
+// PPC_MM_STORE_U32 in guest_checks.h), so the command processor can wake up
+// right away instead of polling.
+static std::atomic<uint32_t> g_ringKicks{ 0 };
+
+void GpuRingKick()
+{
+    g_ringKicks.fetch_add(1, std::memory_order_release);
+#ifdef _WIN32
+    WakeByAddressSingle((void*)&g_ringKicks);
+#endif
+}
 
 namespace
 {
@@ -459,12 +480,37 @@ namespace
             ExecutePacket(r, depth);
     }
 
+    // Waits until the game writes the ring's write pointer again. A sleep of
+    // 200us really lasted 1-2 ms on Windows, so commands sat in the ring for
+    // that long after every kick. Now: spin briefly (the game usually kicks
+    // several times per frame in quick succession), then sleep on the kick
+    // counter. The timeout keeps things moving if a write pointer update ever
+    // comes from a store the kick hook doesn't see.
+    void WaitForRingKick(uint32_t seen)
+    {
+#ifdef _WIN32
+        for (int i = 0; i < 256; i++)
+        {
+            if (g_ringKicks.load(std::memory_order_acquire) != seen)
+                return;
+            _mm_pause();
+        }
+        WaitOnAddress((volatile void*)&g_ringKicks, &seen, sizeof(seen), 1);
+#else
+        (void)seen;
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+#endif
+    }
+
     void CommandProcessorThread()
     {
         ProfileRegisterCurrentThread("gpu command processor");
         uint32_t rptr = 0;
         for (;;)
         {
+            // Read the kick count before the write pointer, so a kick that
+            // lands in between still wakes the wait below.
+            uint32_t kicks = g_ringKicks.load(std::memory_order_acquire);
             uint32_t base = g_ringBase.load(), sizeBytes = g_ringSizeBytes.load();
             if (!base || !sizeBytes)
             {
@@ -491,7 +537,7 @@ namespace
                 rptr = wptr;
             }
             else
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                WaitForRingKick(kicks);
         }
     }
 
@@ -502,13 +548,21 @@ namespace
         auto next = clock::now();
         // The game waits for two display refreshes per frame (30 fps at
         // 60 Hz). Higher frame rate settings don't change this: the extra
-        // frames are drawn by the renderer (d3d12_backend.cpp).
-        const auto period = std::chrono::microseconds(16667);
+        // frames are drawn by the renderer (d3d12_backend.cpp). The 60 fps
+        // game logic mode (logic_rate.h) runs the refresh at 120 Hz instead.
+        uint32_t periodUs = logicrate::VblankPeriodUs();
         for (;;)
         {
-            next += period;
+            uint32_t p = logicrate::VblankPeriodUs();
+            if (p != periodUs)
+            {
+                periodUs = p;
+                next = clock::now(); // no catching up on missed refreshes
+            }
+            next += std::chrono::microseconds(periodUs);
             std::this_thread::sleep_until(next);
             g_vblankCount++;
+            logicrate::OnVblank();
             DispatchInterrupt(0, 2);
         }
     }
@@ -633,6 +687,7 @@ GUEST_IMPORT(VdSwap)
         while (o < 64) put(0x80000000u);                         // type 2 filler
     }
     uint64_t n = ++g_swapCount;
+    logicrate::OnSwap();
     if (n <= 5 || n % 600 == 0)
         LOG("[gpu] VdSwap: frame %llu (%ux%u)", (unsigned long long)n, width, height);
     RETURN(0);

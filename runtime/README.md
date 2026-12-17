@@ -17,7 +17,7 @@ cmake --build runtime\build
 
 (from a *x64 Native Tools Command Prompt*, or run `build.ps1` again - it skips
 the steps that are already done). CMake options: `RECOMP_DIR`,
-`XENONRECOMP_DIR`, `FFMPEG_DIR` and `VR_ARCH` (default `x86-64-v3` = AVX2; use
+`XENONRECOMP_DIR`, `FFMPEG_DIR`, `IMGUI_DIR` (Dear ImGui source; leave it unset or set `-DVR_OVERLAY=OFF` to build without the in-game menu) and `VR_ARCH` (default `x86-64-v3` = AVX2; use
 `x86-64-v2` on older CPUs).
 
 ## Run
@@ -33,7 +33,8 @@ Options: `--launcher` / `--no-launcher`, `--data <dir>` (saves and settings,
 default `userdata`), `--game <dir>`, `--xex <file>`, `--verbose` (detailed
 log: per-frame statistics, network, system messages), `--console` (show the
 log in a console window), `--trace` (every implemented kernel call - very
-large), `--software-gpu`.
+large), `--software-gpu`, `--logic-fps 30|60` (game logic rate; 60 is
+experimental, see `src/logic_rate.h`).
 
 The log is written to `runtime.log` (the previous run's to `runtime.prev.log`).
 Without `--verbose` it holds startup, settings, warnings and errors only.
@@ -43,15 +44,22 @@ Without `--verbose` it holds startup, settings, warnings and errors only.
 | File | What it does |
 |---|---|
 | `src/main.cpp` | Startup, argument parsing, crash handler |
+| `src/platform.*` | Detects Wine/Proton and the Steam Deck (Deck defaults, log hints) |
 | `src/memory.*` | 4 GB guest reservation, on-demand commit, guest heaps |
 | `src/xex_loader.*` | Loads the XEX image, fills the function table, resolves imports and kernel variables |
 | `src/thread.*` | Guest threads (stack, KPCR, KTHREAD, context), calling guest code from host threads |
 | `src/objects.*` | Events, semaphores, timers, handles, waiting |
 | `src/xboxkrnl.cpp` | Kernel functions: memory, threads, sync, TLS, critical sections, strings, time, XEX |
 | `src/kernel_file.cpp` + `src/vfs.*` | File I/O; maps `game:\`, `d:\`, `\Device\Cdrom0` to the disc folder |
+| `src/mods.*`, `src/sound_mods.*`, `src/mod_patch_format.h` | Mods folder: data patches, replacement files (`mods\files`, looked up by `vfs`), sound recording and replacement (hooked into `xma.cpp`), and the patch file parser shared with `vr_tool patch` |
 | `src/format.cpp` | `sprintf` / `vsprintf` / `_vsnprintf` / `DbgPrint` over guest varargs |
 | `src/xam.cpp` | Controller input (XInput), user profile, UI, content, network (offline) |
-| `src/video.cpp` | `Vd*` functions + GPU stand-in (ring-buffer read-pointer echo, 60 Hz vblank) |
+| `src/achievements.*` | Achievement list from the XEX's title resource (XDBF), unlocks from `XUserWriteAchievements` (XGI message 0xB0008 in `net.cpp`), saved to `<data>/achievements.txt`; the popup and Achievements tab are in `overlay.cpp` |
+| `src/video.cpp` | `Vd*` functions + GPU stand-in (ring-buffer read-pointer echo, 60 Hz vblank, 120 Hz in 60 fps logic mode) |
+| `src/logic_rate.*` | Experimental 60 fps game logic: vblank rate, timing fixes held at their 60 fps values, and a finder that counts the game's reads of frame-rate values with data breakpoints |
+| `src/net.cpp` | The game's network calls (sockets, XNet, QoS, sessions) over LAN, or over the internet tunnel |
+| `src/net_tunnel.*` | Internet play: the game's traffic over one UDP port, virtual addresses, relaying, UPnP |
+| `tools/relay/` | `VampireRainRelay` (passes packets between players) and `tunnel_test` (tests for the tunnel, run with `tunnel_test.sh`) |
 | `src/audio.cpp` | XAudio driver callback at console rate (no output yet), XMA contexts |
 | `src/stubs.cpp` | **Generated** logged stubs for the 28 imports not implemented yet |
 | `src/guest_checks.h` | Force-included into generated code: reports indirect calls to unknown functions |

@@ -31,7 +31,7 @@ foreach ($item in $items) {
 }
 
 # Safety check: nothing from the game, no built programs, no logs or dumps.
-$blocked = ".xex", ".iso", ".exe", ".dll", ".pdb", ".dds", ".png", ".ppm", ".log", ".cso", ".bin", ".vrs", ".vrp"
+$blocked = ".xex", ".iso", ".exe", ".dll", ".pdb", ".dds", ".png", ".ppm", ".log", ".cso", ".bin", ".vrs", ".vrp", ".wav"
 $bad = Get-ChildItem $stage -Recurse -File | Where-Object { $blocked -contains $_.Extension.ToLower() -or $_.Length -gt 2MB }
 if ($bad) {
     throw "Not packaging, these files don't belong in a source release:`n  " + (($bad | ForEach-Object { $_.FullName }) -join "`n  ")

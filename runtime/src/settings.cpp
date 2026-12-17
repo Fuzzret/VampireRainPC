@@ -1,6 +1,7 @@
 // Settings file and the launcher window (plain Win32 controls).
 #include "settings.h"
 #include "kernel.h"
+#include "platform.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -19,6 +20,8 @@
 #define NOMINMAX
 #include <windows.h>
 #include <commctrl.h>
+#include <xinput.h>
+#include <chrono>
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #endif
@@ -29,7 +32,10 @@ namespace settings
     {
         Settings g_settings;
         std::string g_path;
+        bool g_firstRun = false;
     }
+
+    bool FirstRun() { return g_firstRun; }
 
     Settings& Get() { return g_settings; }
 
@@ -68,6 +74,7 @@ namespace settings
         std::error_code ec;
         std::filesystem::create_directories(dataDir, ec);
         g_path = (std::filesystem::path(dataDir) / "settings.ini").string();
+        g_firstRun = !std::filesystem::exists(g_path, ec);
         std::ifstream f(g_path);
         std::string line;
         while (std::getline(f, line))
@@ -85,6 +92,7 @@ namespace settings
             else if (k == "display_mode")
                 g_settings.displayMode = v == "fullscreen" ? DisplayMode::Fullscreen : v == "borderless" ? DisplayMode::BorderlessWindow : DisplayMode::Windowed;
             else if (k == "vibration") g_settings.vibration = std::min<uint32_t>(n, 100);
+            else if (k == "menu_scale") g_settings.menuScale = n >= 150 ? 150 : n >= 125 ? 125 : 100;
             else if (k == "aspect_ratio")
             {
                 for (int i = 0; i < kAspectCount; i++)
@@ -93,7 +101,13 @@ namespace settings
             }
             else if (k == "vsync") g_settings.vsync = n != 0;
             else if (k == "render_scale") g_settings.renderScale = std::clamp<uint32_t>(n, 1, 4);
+#ifdef VR_HAVE_IMGUI
+            // The in-game menu replaces the launcher, so the old show_launcher
+            // (on for everyone who ever saved settings) no longer applies.
+            else if (k == "startup_settings_window") g_settings.showLauncher = n != 0;
+#else
             else if (k == "show_launcher") g_settings.showLauncher = n != 0;
+#endif
             else if (k == "anti_aliasing") g_settings.antiAliasing = std::min<uint32_t>(n, 1);
             else if (k == "mouse_look") g_settings.mouseLook = n != 0;
             else if (k == "mouse_sensitivity") g_settings.mouseSensitivity = std::clamp<uint32_t>(n, 1, 100);
@@ -103,6 +117,11 @@ namespace settings
             else if (k == "lan_test_instance") g_settings.lanTestInstance = std::min<uint32_t>(n, 4);
             else if (k == "live_sign_in") g_settings.liveSignIn = n != 0;
             else if (k == "player_name" && !v.empty()) g_settings.playerName = v.substr(0, 15);
+            else if (k == "internet_play") g_settings.internetPlay = n != 0;
+            else if (k == "internet_port") g_settings.internetPort = (n >= 1024 && n <= 65535) ? n : 3078;
+            else if (k == "join_address") g_settings.joinAddress = v.substr(0, 200);
+            else if (k == "internet_password") g_settings.internetPassword = v.substr(0, 64);
+            else if (k == "upnp") g_settings.upnp = n != 0;
             else if (k.rfind("bind_", 0) == 0)
             {
                 for (int a = 0; a < input::ActionCount; a++)
@@ -116,6 +135,8 @@ namespace settings
                         }
                     }
             }
+            else if (k == "logic_fps") g_settings.logicFps = n == 60 ? 60u : 30u;
+            else if (k == "logic60_fixes") g_settings.logic60Fixes = v;
             else if (k == "frame_rate")
             {
                 // 30, 60, 120, 144 or "unlimited" (0)
@@ -123,13 +144,26 @@ namespace settings
                 g_settings.frameRate = (f == 0 || f == 60 || f == 120 || f == 144) ? f : 30u;
             }
         }
+        if (g_firstRun && platform::SteamDeck())
+        {
+            // Steam Deck (or a 1280x800 screen under Proton): the whole screen,
+            // its 16:10 shape, and a menu that's easy to read at arm's length.
+            // Under gamescope a window is shown full screen anyway; borderless
+            // fullscreen avoids a frame and a mode change.
+            g_settings.displayMode = DisplayMode::Fullscreen;
+            g_settings.windowWidth = 1280;
+            g_settings.windowHeight = 800;
+            g_settings.aspectRatio = AspectRatio::Auto;
+            g_settings.menuScale = 125;
+            LOG("[settings] first start on a Steam Deck: fullscreen, 1280x800, aspect ratio auto, larger menu");
+        }
         char fpsText[16];
         if (g_settings.frameRate) snprintf(fpsText, sizeof(fpsText), "%u", g_settings.frameRate);
         else snprintf(fpsText, sizeof(fpsText), "unlimited");
-        LOG("[settings] %ux%u %s, vsync %s, render scale %ux, anti-aliasing %s, %s fps", g_settings.windowWidth, g_settings.windowHeight,
+        LOG("[settings] %ux%u %s, vsync %s, render scale %ux, anti-aliasing %s, %s fps, game logic %u fps", g_settings.windowWidth, g_settings.windowHeight,
             g_settings.displayMode == DisplayMode::Fullscreen ? "fullscreen" : g_settings.displayMode == DisplayMode::BorderlessWindow ? "borderless window" : "windowed",
             g_settings.vsync ? "on" : "off",
-            g_settings.renderScale, g_settings.antiAliasing ? "FXAA" : "off", fpsText);
+            g_settings.renderScale, g_settings.antiAliasing ? "FXAA" : "off", fpsText, g_settings.logicFps);
     }
 
     void Save()
@@ -149,6 +183,13 @@ namespace settings
           << "; auto (the window's or monitor's shape), 4:3, 16:10, 16:9, 21:9 or 32:9\n"
           << "aspect_ratio = " << kAspectNames[int(g_settings.aspectRatio)] << "\n"
           << "frame_rate = " << (g_settings.frameRate ? std::to_string(g_settings.frameRate) : std::string("unlimited")) << "\n"
+          << "[game speed]\n"
+          << "; 30 = original. 60 = experimental: the game runs its logic at 60 fps, and most things move\n"
+          << "; twice as fast unless the right timing values are listed in logic60_fixes.\n"
+          << "logic_fps = " << g_settings.logicFps << "\n"
+          << "; Game addresses of timing values to hold at their 60 fps value in that mode (the Esc menu's\n"
+          << "; \"60 fps timing fixes\" finds and ticks them): 82001234, 82001238:f64 (a double), 8200123C=0.5 (a fixed value)\n"
+          << "logic60_fixes = " << g_settings.logic60Fixes << "\n"
           << "[controls]\n"
           << "; Keys are Windows virtual-key codes (two per input, 0 = none). Easiest to change in the launcher.\n"
           << "mouse_look = " << (g_settings.mouseLook ? 1 : 0) << "\n"
@@ -157,21 +198,53 @@ namespace settings
           << "mouse_curve = " << g_settings.mouseCurve << "\n"
           << "direct_camera = " << (g_settings.directCamera ? 1 : 0) << "\n"
           << "; controller vibration strength, 0 (off) to 100\n"
-          << "vibration = " << g_settings.vibration << "\n";
+          << "vibration = " << g_settings.vibration << "\n"
+          << "; size of the in-game menu in percent: 100, 125 or 150\n"
+          << "menu_scale = " << g_settings.menuScale << "\n";
         for (int a = 0; a < input::ActionCount; a++)
             f << "bind_" << input::ActionIniKey(a) << " = " << g_settings.keys[a][0] << ", " << g_settings.keys[a][1] << "\n";
         f << "[network]\n"
           << "; 0 = normal LAN play. 1-4 = testing several copies on one PC (give each copy its own --data folder).\n"
           << "lan_test_instance = " << g_settings.lanTestInstance << "\n"
           << "live_sign_in = " << (g_settings.liveSignIn ? 1 : 0) << "\n"
-          << "player_name = " << g_settings.playerName << "\n";
+          << "player_name = " << g_settings.playerName << "\n"
+          << "; Internet play: 1 = play with friends outside this network (all players need it on). Uses one UDP\n"
+          << "; port (internet_port); to host, open it on your router (upnp = 1 asks the router to do it).\n"
+          << "; To join, put the host's (or a relay's) internet address in join_address, e.g. 203.0.113.7:3078.\n"
+          << "internet_play = " << (g_settings.internetPlay ? 1 : 0) << "\n"
+          << "internet_port = " << g_settings.internetPort << "\n"
+          << "join_address = " << g_settings.joinAddress << "\n"
+          << "; optional: only players with the same password can connect\n"
+          << "internet_password = " << g_settings.internetPassword << "\n"
+          << "upnp = " << (g_settings.upnp ? 1 : 0) << "\n";
         f << "[launcher]\n"
+#ifdef VR_HAVE_IMGUI
+          << "; 1 = open the settings window before the game starts (the same settings are in the Esc menu)\n"
+          << "startup_settings_window = " << (g_settings.showLauncher ? 1 : 0) << "\n";
+#else
           << "show_launcher = " << (g_settings.showLauncher ? 1 : 0) << "\n";
+#endif
     }
 
 #ifdef _WIN32
     namespace
     {
+        enum : UINT_PTR { kPadTimer = 0x5650 };
+        enum : uint16_t
+        {
+            kPadUp = XINPUT_GAMEPAD_DPAD_UP, kPadDown = XINPUT_GAMEPAD_DPAD_DOWN,
+            kPadLeft = XINPUT_GAMEPAD_DPAD_LEFT, kPadRight = XINPUT_GAMEPAD_DPAD_RIGHT,
+            kPadDirs = kPadUp | kPadDown | kPadLeft | kPadRight,
+        };
+
+        struct PadNav
+        {
+            uint16_t last = 0;      // buttons down at the last poll
+            uint16_t repeatDir = 0; // direction being held, and when it repeats
+            std::chrono::steady_clock::time_point repeatAt{};
+            bool started = false;   // buttons held when the window opened are ignored until let go
+        };
+
         enum : int { IdResolution = 100, IdWindowed, IdFullscreen, IdVsync, IdScale, IdShowLauncher, IdPlay, IdQuit, IdAa, IdFps, IdControls, IdName, IdAspect };
 
         struct LauncherState
@@ -182,31 +255,161 @@ namespace settings
             HFONT font = nullptr;
             bool play = false, done = false;
             bool inGame = false, quit = false; // opened from the game (Esc); Quit pressed there
+            PadNav pad;
         };
         LauncherState* g_launcher = nullptr;
+    }
 
-        std::vector<std::pair<uint32_t, uint32_t>> ListResolutions()
+    std::vector<std::pair<uint32_t, uint32_t>> WindowSizes()
+    {
+        // Common sizes of each shape (4:3, 16:10 including the Steam Deck's 1280x800,
+        // 16:9, 21:9), plus the monitor's own modes.
+        std::set<std::pair<uint32_t, uint32_t>> modes = { { 1024, 768 }, { 1280, 800 }, { 1440, 1080 }, { 1680, 1050 }, { 1920, 1200 },
+                                                          { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 },
+                                                          { 2560, 1080 }, { 3440, 1440 } };
+        DEVMODEW dm = {};
+        dm.dmSize = sizeof(dm);
+        for (DWORD i = 0; EnumDisplaySettingsW(nullptr, i, &dm); i++)
+            if (dm.dmPelsWidth >= 640 && dm.dmPelsHeight >= 480)
+                modes.insert({ dm.dmPelsWidth, dm.dmPelsHeight });
+        // Only sizes that fit on the desktop work as windows.
+        RECT work;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        std::vector<std::pair<uint32_t, uint32_t>> out;
+        for (auto& m : modes)
+            if (m.first <= uint32_t(work.right - work.left) && m.second <= uint32_t(work.bottom - work.top))
+                out.push_back(m);
+        if (out.empty())
+            out.push_back({ 1280, 720 });
+        return out;
+    }
+
+    namespace
+    {
+        // ---- Controller navigation (launcher and Controls windows) ----
+        // Polled from a timer, so the windows work with only a controller
+        // (Steam Deck): up / down moves between controls, left / right changes
+        // a list or slider (or moves along a row of buttons), A presses, Start
+        // is the main button (Play, Resume, OK), B is Cancel where there is one.
+        uint16_t PadButtons()
         {
-            // Common sizes of each shape (4:3, 16:10, 16:9, 21:9), plus the monitor's own modes.
-            std::set<std::pair<uint32_t, uint32_t>> modes = { { 1024, 768 }, { 1440, 1080 }, { 1680, 1050 }, { 1920, 1200 },
-                                                              { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 },
-                                                              { 2560, 1080 }, { 3440, 1440 } };
-            DEVMODEW dm = {};
-            dm.dmSize = sizeof(dm);
-            for (DWORD i = 0; EnumDisplaySettingsW(nullptr, i, &dm); i++)
-                if (dm.dmPelsWidth >= 640 && dm.dmPelsHeight >= 480)
-                    modes.insert({ dm.dmPelsWidth, dm.dmPelsHeight });
-            // Only sizes that fit on the desktop work as windows.
-            RECT work;
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-            std::vector<std::pair<uint32_t, uint32_t>> out;
-            for (auto& m : modes)
-                if (m.first <= uint32_t(work.right - work.left) && m.second <= uint32_t(work.bottom - work.top))
-                    out.push_back(m);
-            if (out.empty())
-                out.push_back({ 1280, 720 });
-            return out;
+            uint16_t b;
+            uint8_t lt, rt;
+            int16_t lx, ly, rx, ry;
+            if (!input::ReadPad(b, lt, rt, lx, ly, rx, ry))
+                return 0;
+            // The left stick works like the D-pad.
+            const int t = 16000;
+            if (ly > t) b |= kPadUp;
+            if (ly < -t) b |= kPadDown;
+            if (lx < -t) b |= kPadLeft;
+            if (lx > t) b |= kPadRight;
+            return b;
         }
+
+        // `startId` / `backId`: the command Start / B sends (0 = none).
+        void PadNavigate(HWND dlg, PadNav& nav, int startId, int backId)
+        {
+            uint16_t b = PadButtons();
+            if (!nav.started)
+            {
+                nav.started = true;
+                nav.last = b;
+            }
+            uint16_t pressed = b & uint16_t(~nav.last);
+            nav.last = b;
+            auto now = std::chrono::steady_clock::now();
+            uint16_t dir = b & kPadDirs;
+            if (dir != nav.repeatDir)
+            {
+                nav.repeatDir = dir;
+                nav.repeatAt = now + std::chrono::milliseconds(400);
+            }
+            else if (dir && now >= nav.repeatAt)
+            {
+                pressed |= dir;
+                nav.repeatAt = now + std::chrono::milliseconds(110);
+            }
+            if (!pressed || GetForegroundWindow() != dlg)
+                return;
+
+            // Show which control has focus (Windows hides it until a key is used).
+            SendMessageW(dlg, WM_CHANGEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS), 0);
+            HWND focus = GetFocus();
+            if (focus && focus != dlg && !IsChild(dlg, focus))
+                focus = nullptr;
+            // A dropped-down list's edit or list part: use the combo box itself.
+            if (focus && GetParent(focus) != dlg && IsChild(dlg, GetParent(focus)))
+                focus = GetParent(focus);
+            wchar_t cls[64] = {};
+            if (focus)
+                GetClassNameW(focus, cls, 64);
+            bool combo = _wcsicmp(cls, L"ComboBox") == 0;
+            bool slider = _wcsicmp(cls, TRACKBAR_CLASSW) == 0;
+            bool button = _wcsicmp(cls, L"Button") == 0;
+            bool list = _wcsicmp(cls, WC_LISTVIEWW) == 0;
+            if (combo && SendMessageW(focus, CB_GETDROPPEDSTATE, 0, 0))
+                SendMessageW(focus, CB_SHOWDROPDOWN, FALSE, 0);
+
+            auto moveFocus = [&](bool back) {
+                if (HWND next = GetNextDlgTabItem(dlg, focus, back ? TRUE : FALSE))
+                    SetFocus(next);
+            };
+            if (pressed & (kPadUp | kPadDown))
+            {
+                bool up = (pressed & kPadUp) != 0;
+                int count = list ? int(SendMessageW(focus, LVM_GETITEMCOUNT, 0, 0)) : 0;
+                int sel = list ? int(SendMessageW(focus, LVM_GETNEXTITEM, WPARAM(-1), LVNI_SELECTED)) : -1;
+                int next = sel + (up ? -1 : 1);
+                if (list && next >= 0 && next < count)
+                {
+                    // Move through the list's rows, then on to the next control.
+                    LVITEMW it = {};
+                    it.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+                    it.state = LVIS_SELECTED | LVIS_FOCUSED;
+                    SendMessageW(focus, LVM_SETITEMSTATE, WPARAM(next), LPARAM(&it));
+                    SendMessageW(focus, LVM_ENSUREVISIBLE, WPARAM(next), FALSE);
+                }
+                else
+                    moveFocus(up);
+            }
+            if (pressed & (kPadLeft | kPadRight))
+            {
+                int d = (pressed & kPadRight) ? 1 : -1;
+                if (combo)
+                {
+                    int count = int(SendMessageW(focus, CB_GETCOUNT, 0, 0));
+                    int cur = int(SendMessageW(focus, CB_GETCURSEL, 0, 0));
+                    int next = std::clamp(cur + d, 0, std::max(count - 1, 0));
+                    if (IsWindowEnabled(focus) && next != cur)
+                    {
+                        SendMessageW(focus, CB_SETCURSEL, WPARAM(next), 0);
+                        SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(focus), CBN_SELCHANGE), LPARAM(focus));
+                    }
+                }
+                else if (slider)
+                {
+                    int lo = int(SendMessageW(focus, TBM_GETRANGEMIN, 0, 0)), hi = int(SendMessageW(focus, TBM_GETRANGEMAX, 0, 0));
+                    int step = std::max(1, (hi - lo) / 20);
+                    int pos = std::clamp(int(SendMessageW(focus, TBM_GETPOS, 0, 0)) + d * step, lo, hi);
+                    SendMessageW(focus, TBM_SETPOS, TRUE, pos);
+                    SendMessageW(dlg, WM_HSCROLL, MAKEWPARAM(TB_THUMBPOSITION, pos), LPARAM(focus));
+                }
+                else
+                    moveFocus(d < 0);
+            }
+            // These can close the window: nothing may touch it afterwards.
+            if ((pressed & XINPUT_GAMEPAD_A) && button && IsWindowEnabled(focus))
+                SendMessageW(focus, BM_CLICK, 0, 0);
+            else if ((pressed & XINPUT_GAMEPAD_START) && startId)
+                SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(startId, BN_CLICKED), 0);
+            else if ((pressed & XINPUT_GAMEPAD_B) && backId)
+                SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(backId, BN_CLICKED), 0);
+        }
+    }
+
+    namespace
+    {
 
         // ---- Controls window (key bindings, mouse) ----
         enum : int { IdList = 300, IdSet1, IdSet2, IdClear, IdReset, IdMouseLook, IdSens, IdSensLabel, IdInvert, IdOk, IdCancel, IdCurve, IdCurveLabel, IdDirect, IdVibration, IdVibrationLabel };
@@ -217,6 +420,7 @@ namespace settings
             HWND curve = nullptr, curveLabel = nullptr, direct = nullptr, vibration = nullptr, vibrationLabel = nullptr;
             int captureRow = -1, captureSlot = 0;
             bool ok = false, done = false;
+            PadNav pad;
         };
         ControlsState* g_controls = nullptr;
 
@@ -365,6 +569,10 @@ namespace settings
                 if (HWND(lp) == c.sens || HWND(lp) == c.curve || HWND(lp) == c.vibration)
                     UpdateSensLabel(c);
                 return 0;
+            case WM_TIMER:
+                if (wp == kPadTimer)
+                    PadNavigate(hwnd, c.pad, IdOk, IdCancel);
+                return 0;
             case WM_CTLCOLORSTATIC:
                 SetBkMode(HDC(wp), TRANSPARENT);
                 return LRESULT(GetSysColorBrush(COLOR_WINDOW));
@@ -474,6 +682,7 @@ namespace settings
 
             EnableWindow(parent, FALSE);
             ShowWindow(hwnd, SW_SHOW);
+            SetTimer(hwnd, kPadTimer, 16, nullptr);
             MSG m;
             while (!c.done && GetMessageW(&m, nullptr, 0, 0) > 0)
             {
@@ -575,6 +784,13 @@ namespace settings
                 SetBkMode(dc, TRANSPARENT);
                 return LRESULT(GetSysColorBrush(COLOR_WINDOW));
             }
+            case WM_TIMER:
+                // Controller: Start plays (or resumes); B goes back to the
+                // game when opened from it (the launcher has no Cancel, so B
+                // does nothing there rather than quitting by accident).
+                if (wp == kPadTimer)
+                    PadNavigate(hwnd, s.pad, IdPlay, s.inGame ? IDCANCEL : 0);
+                return 0;
             case WM_DESTROY:
                 s.done = true;
                 return 0;
@@ -592,7 +808,7 @@ namespace settings
         LauncherState s;
         s.inGame = inGame;
         g_launcher = &s;
-        s.resolutions = ListResolutions();
+        s.resolutions = WindowSizes();
 
         HINSTANCE inst = GetModuleHandleW(nullptr);
         WNDCLASSW wc = {};
@@ -723,7 +939,7 @@ namespace settings
         s.show = make(L"BUTTON", L"Show this window when the game starts", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 418, 340, 22, IdShowLauncher);
         SendMessageW(s.show, BM_SETCHECK, st.showLauncher ? BST_CHECKED : BST_UNCHECKED, 0);
         make(L"STATIC", inGame ? L"Render resolution, aspect ratio and player name change the next time the game starts."
-                               : L"(Start with --launcher to get it back. Alt+Enter switches to and from fullscreen in game.)",
+                               : L"(Start with --launcher to get it back. Alt+Enter switches to and from fullscreen in game. Controller: Start plays.)",
              0, 20, 440, 345, 32, 0);
 
         make(L"BUTTON", L"Controls...", BS_PUSHBUTTON | WS_TABSTOP, 20, 478, 110, 28, IdControls);
@@ -733,6 +949,7 @@ namespace settings
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         SetFocus(play);
+        SetTimer(hwnd, kPadTimer, 16, nullptr);
 
         MSG m;
         while (!s.done && GetMessageW(&m, nullptr, 0, 0) > 0)
@@ -773,6 +990,7 @@ namespace settings
         return r;
     }
 #else
+    std::vector<std::pair<uint32_t, uint32_t>> WindowSizes() { return { { 1280, 720 } }; }
     bool RunLauncher() { return true; }
     MenuResult RunInGameMenu(void*) { return {}; }
 #endif

@@ -1,0 +1,22 @@
+# Downloaded and generated build files
+deps/
+work/
+recomp_out/
+runtime/build/
+tools/build/
+dist/
+
+# Game files and the built game (never commit these)
+*.iso
+Vampire Rain (USA, Europe)/
+*.xex
+*.exe
+*.dll
+*.pdb
+# Mods (dumped textures and sounds are the game's own data)
+mods/
+
+# Player data and logs
+userdata/
+runtime.log
+runtime.prev.log

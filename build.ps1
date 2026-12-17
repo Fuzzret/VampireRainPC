@@ -14,9 +14,18 @@ Options:
                      is used, or you are asked to pick one.
     -Arch <level>    CPU level for the game code: x86-64-v3 (default, AVX2) or
                      x86-64-v2 for CPUs without AVX2.
+    -RecompOpt <set> How much of the PowerPC register state the recompiler
+                     keeps in host registers: safe (default), full (fastest
+                     and smallest, try it if safe works for you) or off (the
+                     old behaviour, for comparing if something breaks).
+    -NoOverlay       Use the old Windows dialogs for the Esc menu instead of
+                     the in-game menu.
     -Force           Rebuild every step even if its output already exists.
     -NoBuild         Prepare the game files and generated code, but don't
                      compile the runtime.
+    -Clean           After a successful build, delete the generated code and
+                     build folders (several GB). The next build then starts
+                     from scratch and takes longer.
 
 Needs: Windows 10/11 x64, Git, and Visual Studio 2022 (or Build Tools) with
 "Desktop development with C++" and "C++ Clang tools for Windows".
@@ -24,8 +33,11 @@ Needs: Windows 10/11 x64, Git, and Visual Studio 2022 (or Build Tools) with
 param(
     [string]$Iso,
     [ValidateSet("x86-64-v2", "x86-64-v3")][string]$Arch = "x86-64-v3",
+    [ValidateSet("off", "safe", "full")][string]$RecompOpt = "safe",
+    [switch]$NoOverlay,
     [switch]$Force,
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [switch]$Clean
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,7 +54,9 @@ $GameDirName     = "Vampire Rain (USA, Europe)"
 # was built and tested with.
 $Deps = @(
     @{ Name = "XenonRecomp"; Url = "https://github.com/hedge-dev/XenonRecomp.git"; Ref = "ddd128bcca99fe8bfbb99bea583c972351fa6ace"; Submodules = $true },
-    @{ Name = "FFmpeg";      Url = "https://github.com/xenia-project/FFmpeg.git";  Ref = "15ece0882e8d5875051ff5b73c5a8326f7cee9f5"; Submodules = $false }
+    @{ Name = "FFmpeg";      Url = "https://github.com/xenia-project/FFmpeg.git";  Ref = "15ece0882e8d5875051ff5b73c5a8326f7cee9f5"; Submodules = $false },
+    # Dear ImGui v1.93.1 (MIT), for the in-game menu.
+    @{ Name = "imgui";       Url = "https://github.com/ocornut/imgui.git";         Ref = "1ddd7ee13d12cf2663ca175141e38398fab39711"; Submodules = $false }
 )
 
 $DepsDir    = Join-Path $Root "deps"
@@ -147,7 +161,7 @@ if ($Iso) {
 # ---------------------------------------------------------------------------
 # 3. Third-party source
 # ---------------------------------------------------------------------------
-Step "Fetching XenonRecomp and FFmpeg source"
+Step "Fetching XenonRecomp, FFmpeg and Dear ImGui source"
 
 New-Item -ItemType Directory -Force -Path $DepsDir | Out-Null
 foreach ($d in $Deps) {
@@ -206,7 +220,10 @@ if (-not $xrExe) { Fail "XenonRecomp.exe was not produced." }
 Info "XenonRecomp: $($xrExe.FullName)"
 
 $vrTool = Join-Path $ToolsBuild "vr_tool.exe"
-if (-not (Test-Path $vrTool) -or $Force) {
+# Rebuilt when its source changes (e.g. an update adds a command).
+$vrToolSources = @((Join-Path $Root "tools\vr_tool\vr_tool.cpp"), (Join-Path $Root "runtime\src\mod_patch_format.h"))
+$vrToolStale = (Test-Path $vrTool) -and ($vrToolSources | Where-Object { (Get-Item $_).LastWriteTime -gt (Get-Item $vrTool).LastWriteTime })
+if (-not (Test-Path $vrTool) -or $vrToolStale -or $Force) {
     Run cmake (@("-S", (Join-Path $Root "tools\vr_tool"), "-B", $ToolsBuild, "-DXENONRECOMP_DIR=$XenonRecompDir") + $CMakeCommon) "Configuring vr_tool"
     Run cmake @("--build", $ToolsBuild) "Building vr_tool"
 }
@@ -244,8 +261,39 @@ $icon = Join-Path $WorkDir "icon.ico"
 if (-not (Test-Path $icon) -or $Force) {
     if ((Quiet $vrTool @("icon", $xex, $icon)) -ne 0) { Info "(no icon found in the executable - the game will use the default one)" }
 }
-Copy-Item (Join-Path $Root "config\vampirerain.toml") $WorkDir -Force
 Copy-Item (Join-Path $Root "config\switch_tables.toml") $WorkDir -Force
+
+# Code patches (mods\code, see the README): applied to a copy of the
+# executable, which is then what gets recompiled (and what the game loads).
+# Without any, the copy is removed and the plain executable is used.
+$modCodeDir = Join-Path $Root "mods\code"
+$xexMod = Join-Path $WorkDir "default_mod.xex"
+$codePatches = @(Get-ChildItem -Path $modCodeDir -Filter "*.txt" -File -ErrorAction SilentlyContinue)
+if ($codePatches.Count -gt 0) {
+    Run $vrTool @("patch", $xexDec, $xexMod, $modCodeDir) "Applying the code patches in mods\code"
+    $xexForRecomp = $xexMod
+} else {
+    if (Test-Path $xexMod) { Remove-Item -Force $xexMod; Info "No code patches in mods\code any more - recompiling the original code" }
+    $xexForRecomp = $xexDec
+}
+
+# Recompiler optimization preset (see config\vampirerain.toml). The copy in
+# work\ gets the preset's values, so changing -RecompOpt regenerates the code.
+$optValues = @{
+    "off"  = @{ skip_msr = $false; ctr_as_local = $false; xer_as_local = $false; reserved_as_local = $false; cr_as_local = $false; non_argument_as_local = $false; non_volatile_as_local = $false }
+    "safe" = @{ skip_msr = $true;  ctr_as_local = $true;  xer_as_local = $true;  reserved_as_local = $true;  cr_as_local = $true;  non_argument_as_local = $false; non_volatile_as_local = $false }
+    "full" = @{ skip_msr = $true;  ctr_as_local = $true;  xer_as_local = $true;  reserved_as_local = $true;  cr_as_local = $true;  non_argument_as_local = $true;  non_volatile_as_local = $true }
+}[$RecompOpt]
+$toml = Get-Content (Join-Path $Root "config\vampirerain.toml")
+$toml = $toml | ForEach-Object {
+    if ($_ -match '^\s*file_path\s*=') {
+        'file_path = "{0}"' -f (Split-Path $xexForRecomp -Leaf)
+    } elseif ($_ -match '^\s*([a-z_]+)\s*=\s*(true|false)\s*$' -and $optValues.ContainsKey($matches[1])) {
+        "{0} = {1}" -f $matches[1], ($(if ($optValues[$matches[1]]) { "true" } else { "false" }))
+    } else { $_ }
+}
+Set-Content -Path (Join-Path $WorkDir "vampirerain.toml") -Value $toml
+Info "Recompiler optimizations: $RecompOpt"
 
 # ---------------------------------------------------------------------------
 # 7. Recompile
@@ -253,7 +301,7 @@ Copy-Item (Join-Path $Root "config\switch_tables.toml") $WorkDir -Force
 Step "Recompiling the game code (PowerPC -> C++)"
 
 $stamp = Join-Path $RecompDir ".inputs"
-$inputs = @($xexDec, (Join-Path $WorkDir "vampirerain.toml"), (Join-Path $WorkDir "switch_tables.toml"), $patch, $xrExe.FullName) |
+$inputs = @($xexForRecomp, (Join-Path $WorkDir "vampirerain.toml"), (Join-Path $WorkDir "switch_tables.toml"), $patch, $xrExe.FullName) |
     ForEach-Object { (Get-FileHash $_ -Algorithm SHA1).Hash }
 $inputsText = $inputs -join "`n"
 $upToDate = (Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $inputsText.Trim()) -and (Test-Path (Join-Path $RecompDir "ppc_recomp_shared.h"))
@@ -277,11 +325,28 @@ if ($NoBuild) {
         "-DRECOMP_DIR=$RecompDir",
         "-DXENONRECOMP_DIR=$XenonRecompDir",
         "-DFFMPEG_DIR=$(Join-Path $DepsDir 'FFmpeg')",
-        "-DVR_ARCH=$Arch")
+        "-DVR_ARCH=$Arch",
+        "-DIMGUI_DIR=$(Join-Path $DepsDir 'imgui')",
+        "-DVR_OVERLAY=$(if ($NoOverlay) { 'OFF' } else { 'ON' })")
     Run cmake $cmakeArgs "Configuring the runtime"
     Run cmake @("--build", $RuntimeBuild) "Building the runtime"
 
     # (The build also copies VampireRain.exe into this folder.)
+}
+
+if ($Clean -and -not $NoBuild) {
+    # Everything below is regenerated by the next build; the game files,
+    # the downloaded source, VampireRain.exe and work\ stay. (The game loads
+    # work\default_dec.xex, or work\default_mod.xex, at every start.)
+    Write-Host ""
+    Write-Host "Cleaning up build files" -ForegroundColor Cyan
+    foreach ($dir in $RecompDir, $RuntimeBuild, $ToolsBuild, (Join-Path $XenonRecompDir "build")) {
+        if (Test-Path $dir) {
+            $size = (Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+            Remove-Item -Recurse -Force $dir
+            Info ("Removed {0} ({1:N1} GB)" -f $dir.Substring($Root.Length + 1), ($size / 1GB))
+        }
+    }
 }
 
 Write-Host ""

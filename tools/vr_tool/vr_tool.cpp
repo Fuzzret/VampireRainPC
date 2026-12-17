@@ -10,6 +10,10 @@
 //       a Windows icon for the PC build.
 //   vr_tool sha1 <file>
 //       Prints a file's SHA-1 (to check that the disc is the expected version).
+//   vr_tool patch <default_dec.xex> <default_mod.xex> <folder>
+//       Applies the patch files (*.txt) in a folder (mods\code) to a copy of
+//       the decrypted executable, for recompiling with code changes. The
+//       format is described in runtime/src/mod_patch_format.h.
 //
 // Built together with XenonRecomp by tools/CMakeLists.txt.
 
@@ -17,13 +21,16 @@
 #include <aes.hpp>
 #include <TinySHA1.hpp>
 #include <xdbf_wrapper.h>
+#include "../../runtime/src/mod_patch_format.h"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <algorithm>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -427,6 +434,100 @@ namespace
     }
 }
 
+namespace
+{
+    // Applies every *.txt in `dir` (in name order) to the plain image of a
+    // decrypted executable. Any problem stops the build: a code patch that
+    // half applies, or applies to the wrong instructions, would be compiled
+    // into the game.
+    int Patch(const char* inPath, const char* outPath, const char* dir)
+    {
+        std::vector<uint8_t> data;
+        if (!ReadAll(inPath, data) || data.size() < 0x18 || memcmp(data.data(), "XEX2", 4) != 0)
+        {
+            fprintf(stderr, "error: %s is not an XEX2 file\n", inPath);
+            return 1;
+        }
+        uint32_t headerSize = Be32(&data[8]);
+        if (headerSize >= data.size() || Be32(&data[16]) + sizeof(Xex2SecurityInfo) > data.size())
+        {
+            fprintf(stderr, "error: %s has a damaged header\n", inPath);
+            return 1;
+        }
+        auto* security = reinterpret_cast<const Xex2SecurityInfo*>(data.data() + Be32(&data[16]));
+        uint32_t base = security->loadAddress;
+        uint64_t imageSize = data.size() - headerSize;
+
+        std::vector<fs::path> files;
+        std::error_code ec;
+        for (auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
+        {
+            std::string ext = it->path().extension().string();
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            if (it->is_regular_file(ec) && ext == ".txt")
+                files.push_back(it->path());
+        }
+        std::sort(files.begin(), files.end());
+        if (files.empty())
+        {
+            fprintf(stderr, "error: no patch files (*.txt) in %s\n", dir);
+            return 1;
+        }
+
+        int failed = 0;
+        size_t changes = 0;
+        for (auto& path : files)
+        {
+            std::ifstream in(path, std::ios::binary);
+            std::stringstream ss;
+            ss << in.rdbuf();
+            modpatch::File f = modpatch::Parse(ss.str());
+            std::string label = path.filename().string() + (f.name.empty() ? "" : " (" + f.name + ")");
+            std::string problem = f.error;
+            for (auto& w : f.writes)
+            {
+                if (!problem.empty())
+                    break;
+                char where[64];
+                snprintf(where, sizeof(where), "line %d (%08X): ", w.line, w.address);
+                if (w.address < base || uint64_t(w.address - base) + w.bytes.size() > imageSize)
+                    problem = std::string(where) + "outside the executable";
+                else if (!w.expect.empty() &&
+                         memcmp(&data[headerSize + (w.address - base)], w.expect.data(), w.expect.size()) != 0)
+                {
+                    std::vector<uint8_t> now(data.begin() + headerSize + (w.address - base),
+                                             data.begin() + headerSize + (w.address - base) + w.expect.size());
+                    problem = std::string(where) + "expected " + modpatch::Hex(w.expect) + " but found " + modpatch::Hex(now);
+                }
+            }
+            if (!problem.empty())
+            {
+                fprintf(stderr, "error: %s: %s\n", label.c_str(), problem.c_str());
+                failed++;
+                continue;
+            }
+            for (auto& w : f.writes)
+                memcpy(&data[headerSize + (w.address - base)], w.bytes.data(), w.bytes.size());
+            changes += f.writes.size();
+            printf("  %s: %zu changes\n", label.c_str(), f.writes.size());
+        }
+        if (failed)
+        {
+            fprintf(stderr, "error: %d patch file(s) in %s could not be applied (see above)\n", failed, dir);
+            return 1;
+        }
+        std::ofstream o(outPath, std::ios::binary);
+        o.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+        if (!o)
+        {
+            fprintf(stderr, "error: can't write %s\n", outPath);
+            return 1;
+        }
+        printf("Wrote %s (%zu files, %zu changes)\n", outPath, files.size(), changes);
+        return 0;
+    }
+}
+
 int main(int argc, char** argv)
 {
     std::string cmd = argc > 1 ? argv[1] : "";
@@ -438,11 +539,14 @@ int main(int argc, char** argv)
         return Icon(argv[2], argv[3]);
     if (cmd == "sha1" && argc == 3)
         return Sha1(argv[2]);
+    if (cmd == "patch" && argc == 5)
+        return Patch(argv[2], argv[3], argv[4]);
     fprintf(stderr,
             "usage:\n"
             "  vr_tool extract <image.iso> <output folder>\n"
             "  vr_tool decrypt <default.xex> <default_dec.xex>\n"
             "  vr_tool icon <default.xex> <icon.ico>\n"
-            "  vr_tool sha1 <file>\n");
+            "  vr_tool sha1 <file>\n"
+            "  vr_tool patch <default_dec.xex> <default_mod.xex> <patch folder>\n");
     return 2;
 }

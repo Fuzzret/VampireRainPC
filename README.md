@@ -16,21 +16,32 @@ the executable on your computer.
   second: the game still runs at 30 (its logic is tied to it), and the
   renderer blends in-between frames from the last two game frames (this adds
   about one game frame of display delay)
+- Experimental 60 fps game logic (off by default; see below)
 - Direct3D 12 renderer: render resolution up to 4x (5120x2880), FXAA, mipmaps,
   vsync; windowed, borderless window or fullscreen (Alt+Enter switches)
 - Other screen shapes: 4:3, 16:10, 16:9, 21:9 and 32:9 (the view widens or
-  narrows instead of stretching; set Aspect ratio in the launcher)
+  narrows instead of stretching; set Aspect ratio in the menu)
 - Keyboard and mouse, with direct mouse camera control and rebindable keys;
   Xbox controllers work too, with
-  adjustable vibration
+  adjustable vibration, and every menu and setting can be used with a
+  controller alone
 - Full sound (XMA audio)
-- LAN multiplayer through the game's Xbox Live menus: host and join games
-  with other PCs on your network
-- Launcher for display, controls and online settings
+- Multiplayer through the game's Xbox Live menus: host and join games with
+  other PCs on your network, or with friends over the internet
+- In-game menu (Esc) for display, control and online settings, drawn inside the
+  game window; the settings window from earlier versions is still there with
+  `--launcher`
+- Achievements: the game's Xbox 360 achievements are tracked on your PC, pop up
+  in the game window as you earn them, and are listed on the Achievements tab
+  of the in-game menu (names, descriptions and pictures are read from your own
+  copy of the game)
+- Mods: replacement textures, sounds and game files (models, levels and so
+  on), and patches to the game's data and code (see [Mods](#mods))
 
 ## Requirements
 
-- Windows 10 or 11, 64-bit
+- Windows 10 or 11, 64-bit (or a Steam Deck or Linux PC through Proton, see
+  [Steam Deck and Linux](#steam-deck-and-linux))
 - A GPU with Direct3D 12 and rasterizer ordered views (most GPUs from 2015 on)
 - A CPU with AVX2 by default (run the builder with `-Arch x86-64-v2` for older CPUs)
 - A disc image of **Vampire Rain (USA, Europe)**, made from your own disc
@@ -71,13 +82,37 @@ The builder:
 Running it again skips the steps that are already done. Use `-Force` to redo
 everything, or `-NoBuild` to stop before compiling the runtime.
 
+Other options:
+
+- `-RecompOpt safe|full|off` picks how much the recompiler may keep the
+  emulated CPU's registers in local variables (faster code). `safe` is the
+  default; `full` goes further and may be faster still, but is less tested, so
+  try it and switch back if anything misbehaves; `off` turns these
+  optimizations off. Changing it recompiles the game.
+- `-Clean` deletes the intermediate build folders (`recomp_out\` and the
+  build folders) once `VampireRain.exe` is built, which frees several
+  gigabytes. The next build has to redo those steps. The `work` folder stays,
+  because the game loads `work\default_dec.xex` every time it starts.
+- `-NoOverlay` builds without the in-game menu and uses the earlier Windows
+  dialogs instead.
+
+The `-Clean`, `-Force` and other options keep your `mods` folder; code
+patches in `mods\code` are applied each time the game code is recompiled.
+
+The in-game menu uses [Dear ImGui](https://github.com/ocornut/imgui) (MIT
+licence), which the builder downloads at a tested commit.
+
 ## Playing
 
-Start **VampireRain.exe** in the repository folder. The launcher opens first, with display,
-control and online settings (start with `--no-launcher` to skip it, or untick
-"Show this window" and use `--launcher` to get it back).
+Start **VampireRain.exe** in the repository folder. The game starts straight
+away; press **Esc** at any time for the menu with display, control and online
+settings, which is drawn inside the game window. While it is open, the game
+ignores your keys, mouse and controller; Esc or Resume closes it. If you'd
+rather set things before the game starts, tick "Open the settings window before
+the game starts" in the menu, or start with `--launcher`.
 
-Saves, settings and the shader cache go in `userdata\`. If something goes
+Saves, settings, earned achievements (`achievements.txt`) and the shader
+cache go in `userdata\`. If something goes
 wrong, `runtime.log` (and `runtime.prev.log`, from the run before) describe
 it; start with `--verbose` for a detailed log, or `--console` to watch it. The first time new
 effects appear, their shaders are compiled in the background, so an object may
@@ -98,15 +133,37 @@ change, which makes the startup take longer once.
 | Start / Back | Enter / Tab |
 | Left / right stick click | Left Shift / middle mouse or V |
 | D-pad | Arrow keys or 1-4 |
-| Menu (settings, controls, quit) | Esc |
+| Menu (settings, controls, quit) | Esc, or Back + Start on a controller |
 | Save textures for modding / reload mods | F11 / F10 |
+| Record sounds for modding (on/off) | F9 |
 
-All of these can be changed under **Controls...** in the launcher, or in the
-game: Esc opens the menu with the same settings. Display mode, window size,
+In the menu, a controller works too: the D-pad or left stick moves, A
+selects, left / right change a value, LB / RB switch pages, and B or Start goes
+back to the game. The player name has an on-screen keyboard (Keyboard...). In
+the settings window (`--launcher`), the D-pad moves, A presses, left / right
+change a value and Start plays.
+
+All of these can be changed on the Controls tab of the in-game menu (Esc). Display mode, window size,
 frame rate, vsync, anti-aliasing and controls change at once; render
 resolution, aspect ratio and player name the next time the game starts.
 
-### Texture mods
+### Mods
+
+Everything goes in the `mods` folder next to `VampireRain.exe` (made on the
+first start):
+
+| Folder | What goes in it | When it's used |
+|---|---|---|
+| `mods\textures` | Replacement textures | At start, or F10 |
+| `mods\sounds` | Replacement sounds (`.wav`) | At start, or F10 |
+| `mods\files` | Replacement or extra game files: models, levels, anything on the disc | Each time the game opens the file |
+| `mods\patches` | Changes to the game's data (numbers, tables, text) | At every start |
+| `mods\code` | Changes to the game's code (instructions) | When you run `build.ps1` again |
+
+`runtime.log` lists every texture, sound, file and patch that was used, and
+anything that couldn't be.
+
+#### Texture mods
 
 Replacement textures go in `mods\textures` (next to `VampireRain.exe`; the
 folder is made on the first start). Each texture is named by a 16-digit code
@@ -127,17 +184,216 @@ Render targets (reflections, the screen itself) and cube maps can't be
 replaced. `runtime.log` lists each replacement used, and any file that
 couldn't be loaded.
 
+#### Game file mods (models, levels and other files)
+
+`mods\files` is laid over the extracted game folder (`Vampire Rain (USA,
+Europe)\`): a file at the same path inside it is used instead of the game's,
+and a file the game doesn't have is added. Names aren't case-sensitive. For
+example, to replace `Vampire Rain (USA, Europe)\<folder>\<file>`, save your
+version as `mods\files\<folder>\<file>`. The game folder itself is
+never changed, so deleting a file from `mods\files` puts the original back.
+
+To find out which file holds what, start the game with `--list-files`: every
+game file it opens is written to `mods\opened_files.txt` in the order it was
+first opened, so you can play up to the thing you want to change and look at
+the end of the list.
+
+The files are in the game's own formats. This project doesn't include
+editors or converters for them: changed files have to be made with tools for
+those formats, and kept the same format the game expects.
+
+#### Sound mods
+
+Sounds are replaced by recording them first, the same way as textures:
+
+1. Press **F9** in game (or start with `--record-sounds`). Each sound the
+   game plays is saved to `mods\dump\sounds` as a `.wav` named by a 16-digit
+   code worked out from the game's own sound data (e.g.
+   `5c1d0e9a7b3f2a64.wav`). Press F9 again to stop. Music and long sounds
+   that the game streams from the disc in pieces are saved as one file per
+   piece.
+2. Edit the one you want, or make a new sound, and save it into
+   `mods\sounds` as a `.wav` (16-bit or 32-bit float; any sample rate, mono
+   or stereo), keeping the 16-digit code at the start of the name, e.g.
+   `5c1d0e9a7b3f2a64_scream.wav`.
+3. Press **F10** in game to load the folder again (it reloads textures too),
+   or restart.
+
+The game still decides when a sound starts, loops and stops, so a replacement
+plays for as long as the original: a longer one is cut off and a shorter one
+is followed by silence. Keep the length of the recorded file and edit within
+it for the best result. A sound that was cut short while recording (because
+the game stopped it) is saved again the next time it plays for longer.
+
+#### Patches (data and code)
+
+Patches are text files that change bytes in the game's executable. Data
+patches (`mods\patches`) are applied every time the game starts. Code is
+different: the game's code was recompiled to C++ when you built the game, so
+changing its instructions in memory does nothing. Code patches go in
+`mods\code` and are applied to a copy of the executable
+(`work\default_mod.xex`) before it is recompiled, so run `build.ps1` again
+after adding, changing or removing one (only the recompile and compile steps
+run again). The game loads that copy when it exists.
+
+Both use the same format, one change per line, with addresses as shown by a
+disassembler such as Ghidra or IDA for `default.xex`:
+
+```
+# Lines starting with # or ; are comments.
+name = Faster reload
+
+# Bytes to write, in hex, as the console stores them (big-endian):
+82012340: 3F 80 00 00
+
+# Only if the bytes there are 3F800000 now (recommended):
+82012340: 3F800000 -> 3FC00000
+
+# A typed value (u8 u16 u32 u64 s8 s16 s32 s64 f32 f64):
+f32 82012344 = 1.0 -> 1.5
+u32 82012348 = 100
+
+# An instruction (mods\code only), here replaced with a nop:
+u32 8210ABCC = 0x7C0802A6 -> 0x60000000
+```
+
+A file is applied whole or not at all. If an expected value doesn't match, or
+an address is outside the executable, none of that file's changes are made:
+for data patches `runtime.log` says why and the game starts without it; for
+code patches the build stops with the reason. Files are applied in name
+order. A data patch that points into the game's code is refused with a note
+to move it to `mods\code`. Code patches should keep branches inside the same
+function: the recompiler's function list (`config\vampirerain.toml`) isn't
+changed by them.
+
+### 60 fps game logic (experimental)
+
+Normally the game runs its logic at 30 frames a second and the extra frames
+are blended. Setting **Game logic** to **60 fps** in the menu (or
+`logic_fps = 60` in `userdata\settings.ini`, or `--logic-fps 60`) makes the
+game itself run at 60: the emulated display refresh runs at 120 Hz, and the
+game still waits for two refreshes per frame. It switches at once, so you can
+flip back and forth to compare.
+
+On its own this makes most of the game run **twice as fast**, because the
+game moves things by a fixed step every frame. To fix that, the game's own
+timing values (such as 1/30 of a second per frame) have to be held at their
+60 fps values (1/60). Which of the game's values those are isn't known yet,
+so the menu helps you find them:
+
+1. Set Game logic to 60 fps, open **60 fps timing fixes (advanced)** in the
+   Settings tab and press **Find timing values**.
+2. Close the menu and play normally for a minute or two (walk, shoot, let
+   enemies move) while the game's reads of each value are counted.
+3. Open the menu again. Values read about once per frame (60 or more a
+   second) are listed first. Tick one, play, and see whether the speed is
+   right; untick it if anything else changes (camera angle, distances,
+   effects). Ticked values are saved in `logic60_fixes` in `settings.ini`
+   and used whenever Game logic is 60.
+
+`runtime.log` lists the most-read values too (lines starting `[logic60]`).
+If you find the set that works, please share the `logic60_fixes` line.
+
+Things to watch for at 60 fps, even with fixes: walking, running and turning
+speed; animations and the sound they're timed to; enemy reactions; timers
+and countdowns (mission timers, respawn and reload times); bullet travel,
+physics objects and ragdolls; cutscenes keeping in step with speech and music;
+menus and fades. Anything counted in frames rather than seconds stays twice as
+fast, and LAN games need every player on the same setting.
+
 ### LAN play
 
 Choose Xbox Live in the game's main menu. Games hosted on one PC show up in
 the other PCs' searches. Allow `VampireRain.exe` through Windows Firewall on
 private networks; it uses UDP ports 1000 and 3076. Set your name in the
-launcher.
+in-game menu (Esc); it is used from the next start.
 
 To try it with two copies on one PC, set `lan_test_instance = 1` in
 `userdata\settings.ini` (under `[network]`). Start the second copy with
 `VampireRain.exe --data userdata2`, with
 `lan_test_instance = 2` in `userdata2\settings.ini`.
+
+### Internet play
+
+Everyone who plays turns on **Internet play** in the in-game menu (Esc,
+Settings, Online) and restarts the game. All of the game's traffic then goes
+through one UDP port (3078 unless you change it), so only that port needs to
+be reachable.
+
+- **Hosting**: leave *Address to join* empty. Your router has to let friends
+  reach UDP port 3078 on your PC. With *Open the port on my router
+  automatically (UPnP)* on, the game asks the router to do it and, if the
+  router agrees, the menu shows the address friends should use. Otherwise
+  forward UDP port 3078 to this PC in the router's settings, and give friends
+  your internet address (search "what is my IP") and the port. Allow
+  `VampireRain.exe` through Windows Firewall for public networks too.
+- **Joining**: put the host's address in *Address to join*, for example
+  `203.0.113.7:3078` (or a name, like `myhost.example.com:3078`). Then choose
+  Xbox Live in the main menu and search for games as on a LAN. Joining players
+  don't need to open any port.
+- **Password**: if the host sets one, everyone needs the same one. Packets
+  from players with a different password are ignored.
+- Players who joined the same host can reach each other through the host, so
+  the host's upload carries everyone's traffic. The game sends little, but the
+  host should have a reasonable connection.
+
+**If nobody can open a port**: run the relay, `VampireRainRelay.exe` (built
+with the game; it needs no game files), on any PC or server that can keep one
+UDP port open, such as a rented server or a friend's PC with the port
+forwarded. Everyone, the host included, enters the relay's address as the
+address to join. The relay also builds on Linux:
+
+```
+g++ -std=c++20 -O2 -pthread -I runtime/src runtime/src/net_tunnel.cpp runtime/tools/relay/relay.cpp -o vr_relay
+./vr_relay --port 3078 --password secret
+```
+
+To try internet play on one PC, start two copies with their own data folders
+(`--data userdata2`) and internet play on, give the second copy port 3079,
+and put `127.0.0.1:3078` as its address to join. The same settings are in
+`settings.ini` under `[network]`: `internet_play`, `internet_port`,
+`join_address`, `internet_password` and `upnp`.
+
+## Steam Deck and Linux
+
+There is no native Linux build. The Windows build runs through Proton (Steam's
+Wine), on a Steam Deck or a desktop Linux PC.
+
+1. Build on a Windows PC as above.
+2. Copy these from the repository folder to the Deck, keeping them side by side
+   in one folder: `VampireRain.exe`, `dxcompiler.dll` and `dxil.dll` (if the
+   builder put them there), the `Vampire Rain (USA, Europe)` folder, and
+   `work\default_dec.xex` (inside a `work` folder, with `work\default_mod.xex`
+   if you use code mods). Copy `userdata\` too to keep your saves, settings and
+   achievements, and `mods\` if you use mods.
+3. In Steam (desktop mode), use Games > Add a Non-Steam Game, pick
+   `VampireRain.exe`, then in its Properties > Compatibility tick "Force the use
+   of a specific Steam Play compatibility tool" and pick a recent Proton.
+4. Start it from Game mode. Press **Back + Start** together for the menu.
+
+On a Steam Deck, the first run picks fullscreen at 1280x800, the screen's own
+aspect ratio and a larger menu (Display > Menu size). Mouse and keyboard
+controls stay available for the trackpads, but the built-in controller is
+simplest.
+
+The renderer needs rasterizer ordered views. Under Proton they come from the
+Vulkan extension `VK_EXT_fragment_shader_interlock`, which AMD's Mesa driver has
+from Mesa 23.2 (SteamOS 3.5 and later). Without it the game falls back to its
+much slower software renderer; `runtime.log` says which one it uses and why.
+Keep `dxcompiler.dll` and `dxil.dll` next to the exe: Wine's own shader compiler
+may not handle every shader.
+
+Things to test on a Deck (none of this has been tried on one yet):
+
+- `runtime.log` shows `running under Wine` and does not say "using the
+  software renderer"
+- The frame rate in a busy scene, at 30 and 60 fps display and 1x render
+  resolution
+- Back + Start opens the menu; every tab works with the controller alone,
+  including the Controls tab and the player name keyboard
+- Sound plays without crackling
+- LAN play between the Deck and a Windows PC
+- Suspending and resuming the Deck while the game runs
 
 ## Repository layout
 

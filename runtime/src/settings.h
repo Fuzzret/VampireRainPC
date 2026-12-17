@@ -2,6 +2,8 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 #include "input.h"
 
 namespace settings
@@ -22,12 +24,25 @@ namespace settings
         uint32_t antiAliasing = 0;  // 0 off, 1 FXAA (edge smoothing on the final image)
         AspectRatio aspectRatio = AspectRatio::R16x9;
         // Displayed frame rate: 30, 60, 120, 144, or 0 = unlimited. The game
-        // itself always runs at 30 (its simulation advances one step per
-        // frame); above 30 the renderer draws in-between frames by blending
+        // itself runs at logicFps (its simulation advances one step per
+        // frame); above that the renderer draws in-between frames by blending
         // each draw's vertex shader constants (positions, camera, bones)
         // between the last two game frames. See d3d12_backend.cpp.
         uint32_t frameRate = 30;
-        bool showLauncher = true;   // show the launcher at startup
+        // Game logic rate: 30 (original) or 60 (experimental; see
+        // logic_rate.h). logic60Fixes lists the guest addresses of timing
+        // values held at their 60 fps counterparts in that mode, as
+        // "82001234, 82001238:f64, 8200123C=0.5".
+        uint32_t logicFps = 30;
+        std::string logic60Fixes;
+        // Show the launcher (settings window) before the game starts. Off by
+        // default when the game has its in-game menu (Esc), which has the
+        // same settings.
+#ifdef VR_HAVE_IMGUI
+        bool showLauncher = false;
+#else
+        bool showLauncher = true;
+#endif
 
         // Keyboard and mouse (see input.h): two keys per controller input.
         uint16_t keys[input::ActionCount][2] = {};
@@ -42,12 +57,24 @@ namespace settings
         bool directCamera = true;
         // Controller vibration strength: 0 = off, 100 = as the game asks.
         uint32_t vibration = 100;
+        // Size of the in-game menu's text and controls, in percent (100, 125
+        // or 150) on top of following the window height. Larger suits small
+        // screens like the Steam Deck's.
+        uint32_t menuScale = 100;
 
         // LAN play: 0 = normal (this PC's network address); 1-4 = same-PC
         // test copy number (each uses 127.0.0.N).
         uint32_t lanTestInstance = 0;
         bool liveSignIn = true;       // report the profile as signed in to Xbox Live (online menus over LAN)
         std::string playerName = "Player"; // gamertag shown to other players (up to 15 characters)
+
+        // Internet play (net_tunnel.h): the game's network traffic goes over
+        // one UDP port, so friends outside this network can join.
+        bool internetPlay = false;
+        uint32_t internetPort = 3078;      // UDP port this copy listens on (hosts open it on their router)
+        std::string joinAddress;           // friend's or relay's address, "name-or-IP[:port]" (several: commas)
+        std::string internetPassword;      // optional: only players with the same one can connect
+        bool upnp = true;                  // ask the router to open internetPort (UPnP)
 
         Settings() { input::DefaultBindings(keys); }
     };
@@ -57,6 +84,11 @@ namespace settings
     float RenderAspect();
     void Load(const std::string& dataDir);
     void Save();
+    // True when there was no settings file yet (first start).
+    bool FirstRun();
+    // Window sizes offered in the menus: common sizes and the monitor's
+    // modes that fit on the desktop. (Windows only; elsewhere 1280x720.)
+    std::vector<std::pair<uint32_t, uint32_t>> WindowSizes();
 
     // Shows the launcher window. Returns false if the player closed it
     // instead of pressing Play. (Windows only; elsewhere returns true.)
