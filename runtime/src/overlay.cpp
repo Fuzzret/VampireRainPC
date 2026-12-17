@@ -7,6 +7,7 @@
 #include "input.h"
 #include "kernel.h"
 #include "settings.h"
+#include "logic_rate.h"
 #include "d3d12/d3d12_backend.h"
 
 #include <algorithm>
@@ -478,6 +479,107 @@ namespace overlay
             ImGui::PopStyleVar(3);
         }
 
+        // ---- 60 fps game logic: timing fixes ----
+        bool g_showUnread = false;
+
+        void DrawTimingFixes()
+        {
+            const auto& st = settings::Get();
+            if (!ImGui::CollapsingHeader("60 fps timing fixes (advanced)"))
+                return;
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+            ImGui::TextUnformatted(
+                "At 60 fps the game advances its usual step every frame, so most things move twice as fast. "
+                "Ticking the game's own timing values below holds them at their 60 fps value (1/30 s becomes 1/60, "
+                "30 becomes 60) while the game logic is at 60.");
+            ImGui::TextDisabled(
+                "Find: close the menu and play normally for a minute or two while the game's reads of each value "
+                "are counted. Values read about once per frame (%u or more a second) are the likeliest. Tick one, "
+                "check the speed (walking, a timer, an animation), and untick it if it breaks something.", st.logicFps);
+            ImGui::PopTextWrapPos();
+
+            float progress = 0;
+            auto state = logicrate::GetFinderState(&progress);
+            bool running = state == logicrate::FinderState::Scanning || state == logicrate::FinderState::Counting;
+            if (running)
+            {
+                if (ImGui::Button("Stop"))
+                    logicrate::StopFinder();
+                ImGui::SameLine();
+                char text[64];
+                snprintf(text, sizeof(text), state == logicrate::FinderState::Scanning ? "Looking..." : "Counting reads %.0f%%", progress * 100.0f);
+                ImGui::ProgressBar(progress, ImVec2(ImGui::GetFontSize() * 14.0f, 0), text);
+            }
+            else if (ImGui::Button(state == logicrate::FinderState::Idle ? "Find timing values" : "Find again"))
+                logicrate::StartFinder();
+            if (state == logicrate::FinderState::Unavailable)
+                Note("Reads can't be counted here; all values are listed.");
+            ImGui::SameLine();
+            ImGui::Checkbox("Show values not read", &g_showUnread);
+
+            std::vector<logicrate::Candidate> list = logicrate::FinderResults();
+            // Fixes from settings.ini that the finder didn't list.
+            for (const auto& f : logicrate::Fixes())
+                if (std::none_of(list.begin(), list.end(), [&](const logicrate::Candidate& c) { return c.addr == f.addr; }))
+                {
+                    logicrate::Candidate c;
+                    c.addr = f.addr;
+                    c.f64 = f.f64;
+                    c.value = f.custom ? f.value : 0;
+                    c.reader = f.custom ? "(fixed value from settings.ini)" : "(from settings.ini)";
+                    list.insert(list.begin(), c);
+                }
+
+            ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY;
+            float rowsHeight = ImGui::GetFrameHeightWithSpacing() * 7.5f;
+            if (ImGui::BeginTable("##fixes", 5, flags, ImVec2(0, rowsHeight)))
+            {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableSetupColumn("Fix", ImGuiTableColumnFlags_WidthFixed);
+                ImGui::TableSetupColumn("Address", ImGuiTableColumnFlags_WidthFixed);
+                ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed);
+                ImGui::TableSetupColumn("Reads/s", ImGuiTableColumnFlags_WidthFixed);
+                ImGui::TableSetupColumn("Read by", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableHeadersRow();
+                int shown = 0;
+                for (const auto& c : list)
+                {
+                    bool fixed = logicrate::HasFix(c.addr);
+                    if (!fixed && !g_showUnread && c.counted && c.readsPerSecond <= 0.0f)
+                        continue;
+                    shown++;
+                    ImGui::PushID(int(c.addr));
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    if (ImGui::Checkbox("##use", &fixed))
+                        logicrate::SetFix(c.addr, c.f64, fixed);
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%08X%s", c.addr, c.f64 ? " (d)" : "");
+                    ImGui::TableNextColumn();
+                    if (c.value != 0)
+                        ImGui::Text("%.6g", c.value);
+                    ImGui::TableNextColumn();
+                    if (c.counted)
+                        ImGui::Text("%.0f", c.readsPerSecond);
+                    else
+                        ImGui::TextDisabled("-");
+                    ImGui::TableNextColumn();
+                    ImGui::TextDisabled("%s", c.reader.c_str());
+                    ImGui::PopID();
+                }
+                if (!shown)
+                {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TableNextColumn();
+                    ImGui::TextDisabled(running ? "Counting..." : list.empty() ? "Nothing yet." : "No value was read.");
+                }
+                ImGui::EndTable();
+            }
+            if (st.logicFps != 60)
+                ImGui::TextDisabled("Fixes only apply while Game logic is set to 60 fps.");
+        }
+
         void DrawSettingsPage()
         {
             settings::Settings& st = settings::Get();
@@ -535,8 +637,31 @@ namespace overlay
                     st.frameRate = values[r];
                     d3d12::SetFrameRate(st.frameRate);
                 }
-                if (st.frameRate != 30)
-                    Note("In-between frames are blended; the game runs at 30.");
+                if (st.frameRate == 0 || st.frameRate > st.logicFps)
+                    Note(st.logicFps == 60 ? "In-between frames are blended; the game runs at 60." : "In-between frames are blended; the game runs at 30.");
+                else if (st.frameRate < st.logicFps)
+                    Note("Shows all 60 of the game's frames.");
+            }
+            {
+                static const char* const speeds[] = { "30 fps (original)", "60 fps (experimental)" };
+                int g = st.logicFps == 60 ? 1 : 0;
+                Label("Game logic");
+                if (Choice("##logic", g, speeds))
+                {
+                    st.logicFps = g ? 60u : 30u;
+                    logicrate::SetFps(st.logicFps);
+                    d3d12::SetFrameRate(st.frameRate); // blend only above the game's rate
+                }
+                if (st.logicFps == 60)
+                {
+                    float measured = logicrate::MeasuredGameFps();
+                    char text[64];
+                    if (measured > 1.0f)
+                        snprintf(text, sizeof(text), "The game is making %.0f frames a second.", measured);
+                    else
+                        snprintf(text, sizeof(text), "Smoother, but see the timing fixes below.");
+                    Note(text);
+                }
             }
             Label("Vertical sync");
             ImGui::Checkbox("##vsync", &st.vsync);
@@ -574,6 +699,8 @@ namespace overlay
                 if (Choice("##menusize", m, sizes))
                     st.menuScale = m == 2 ? 150 : m == 1 ? 125 : 100;
             }
+
+            DrawTimingFixes();
 
             ImGui::SeparatorText("Online");
             Label("Player name");

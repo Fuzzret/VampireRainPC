@@ -388,9 +388,9 @@ namespace input
         addAxis(rx, lkx);
         addAxis(ry, lky);
 
-        // Mouse: speed -> right stick deflection. Normalized to the game's 30
-        // polls a second, smoothed a little, and lifted past the stick's dead
-        // zone so slow movements still register.
+        // Mouse: speed -> right stick deflection. Scaled by the time since the
+        // last poll (so the same at 30 or 60 game frames a second), and lifted
+        // past the stick's dead zone so slow movements still register.
         if (g_captured && dt > 0.0)
         {
             double norm = (1.0 / 30.0) / std::clamp(dt, 0.004, 0.1);
