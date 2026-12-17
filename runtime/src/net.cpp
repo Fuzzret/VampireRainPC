@@ -15,6 +15,7 @@
 // - Sessions (lobbies): hosted sessions are advertised on the QoS port, and
 //   the game's session search asks the LAN (or the other test copies) for
 //   them; see "Sessions" below.
+#include "achievements.h"
 #include "kernel.h"
 #include "memory.h"
 #include "objects.h"
@@ -906,7 +907,7 @@ GUEST_IMPORT(XamSessionRefObjByHandle)
 
 // ===========================================================================
 // XMsg: messages to system "apps" (0xFA media player, 0xFB XGI = sessions,
-// achievements, presence, 0xFC XLiveBase)
+// achievements (achievements.cpp), presence, 0xFC XLiveBase)
 // ===========================================================================
 namespace
 {
@@ -997,6 +998,15 @@ namespace
             std::lock_guard lock(g_sessionMutex);
             if (Plausible(p))
                 g_properties[id].assign(GuestToHost(p), GuestToHost(p) + len);
+            return 0;
+        }
+        case 0x000B0008: // XUserWriteAchievements { count, achievements* }; each { user, id }
+        {
+            uint32_t count = Load32(buf), list = Load32(buf + 4);
+            if (!Plausible(list))
+                return 0;
+            for (uint32_t i = 0; i < std::min<uint32_t>(count, 64); i++)
+                achievements::Unlock(Load32(list + i * 8 + 4));
             return 0;
         }
         case 0x000B0010:

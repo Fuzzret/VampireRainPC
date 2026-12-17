@@ -29,6 +29,10 @@ the executable on your computer.
 - In-game menu (Esc) for display, control and online settings, drawn inside the
   game window; the settings window from earlier versions is still there with
   `--launcher`
+- Achievements: the game's Xbox 360 achievements are tracked on your PC, pop up
+  in the game window as you earn them, and are listed on the Achievements tab
+  of the in-game menu (names, descriptions and pictures are read from your own
+  copy of the game)
 
 ## Requirements
 
@@ -98,7 +102,8 @@ ignores your keys, mouse and controller; Esc or Resume closes it. If you'd
 rather set things before the game starts, tick "Open the settings window before
 the game starts" in the menu, or start with `--launcher`.
 
-Saves, settings and the shader cache go in `userdata\`. If something goes
+Saves, settings, earned achievements (`achievements.txt`) and the shader
+cache go in `userdata\`. If something goes
 wrong, `runtime.log` (and `runtime.prev.log`, from the run before) describe
 it; start with `--verbose` for a detailed log, or `--console` to watch it. The first time new
 effects appear, their shaders are compiled in the background, so an object may

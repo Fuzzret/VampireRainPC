@@ -10,6 +10,7 @@
 //   --software-gpu  render on the CPU instead of with Direct3D 12 (slow)
 //   --launcher / --no-launcher  show / skip the settings window at startup
 
+#include "achievements.h"
 #include "kernel.h"
 #include "memory.h"
 #include "objects.h"
@@ -250,6 +251,7 @@ int main(int argc, char** argv)
 
     if (!LoadXex(xexPath))
         FatalExit("failed to load %s (use --xex)", xexPath.c_str());
+    achievements::Init(dataDir);
     xma::Init();
 
     vfs::Init(gameDir, dataDir);
