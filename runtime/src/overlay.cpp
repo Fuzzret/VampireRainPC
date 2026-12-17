@@ -3,6 +3,7 @@
 
 #if defined(_WIN32) && defined(VR_HAVE_IMGUI)
 
+#include "achievements.h"
 #include "input.h"
 #include "kernel.h"
 #include "settings.h"
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -23,8 +25,11 @@
 #include <windows.h>
 #include <xinput.h>
 #include <d3d12.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 
 #include "imgui.h"
+#include "imgui_internal.h" // RegisterUserTexture (achievement pictures)
 #include "imgui_impl_dx12.h"
 #include "imgui_impl_win32.h"
 
@@ -48,8 +53,21 @@ namespace overlay
             std::vector<bool> used;
         } g_srv;
 
+        // Achievement pictures, packed into one texture (BuildIcons).
+        struct
+        {
+            ImTextureData* tex = nullptr;
+            std::vector<std::pair<uint32_t, ImVec4>> uv; // picture id -> uv0, uv1
+        } g_icons;
+
+        // Achievement popup.
+        achievements::Info g_toast;
+        std::atomic<bool> g_toastActive{ false };
+        std::chrono::steady_clock::time_point g_toastStart{};
+        constexpr float kToastFadeIn = 0.3f, kToastHold = 5.5f, kToastFadeOut = 0.6f;
+
         // Menu state.
-        enum class Page { Settings, Controls };
+        enum class Page { Settings, Controls, Achievements };
         Page g_page = Page::Settings;
         bool g_quitAsked = false;          // the "Quit the game?" question is showing
         int g_captureRow = -1, g_captureSlot = 0; // waiting for a key for this binding
@@ -252,6 +270,212 @@ namespace overlay
                 ImGui::EndCombo();
             }
             return changed;
+        }
+
+        // ---- Achievements ----
+        // Decodes the achievement pictures (PNG, from the game's title
+        // resource) with the Windows Imaging Component into one texture of
+        // 64x64 cells, which the DX12 backend uploads on the next frame.
+        void BuildIcons()
+        {
+            std::vector<uint32_t> ids = achievements::ImageIds();
+            if (ids.empty())
+                return;
+            static thread_local bool comReady = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) || true;
+            (void)comReady;
+            using Microsoft::WRL::ComPtr;
+            ComPtr<IWICImagingFactory> wic;
+            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))))
+            {
+                LOG("[menu] Windows Imaging Component unavailable; achievements show without pictures");
+                return;
+            }
+            constexpr int kCell = 64, kColumns = 16;
+            int columns = std::min<int>(int(ids.size()), kColumns), rows = (int(ids.size()) + kColumns - 1) / kColumns;
+            auto* tex = IM_NEW(ImTextureData)();
+            tex->Create(ImTextureFormat_RGBA32, columns * kCell, rows * kCell);
+            int placed = 0;
+            for (uint32_t id : ids)
+            {
+                const std::vector<uint8_t>* png = achievements::Image(id);
+                if (!png)
+                    continue;
+                ComPtr<IWICStream> stream;
+                ComPtr<IWICBitmapDecoder> decoder;
+                ComPtr<IWICBitmapFrameDecode> frame;
+                ComPtr<IWICBitmapScaler> scaler;
+                ComPtr<IWICFormatConverter> conv;
+                UINT w = 0, h = 0;
+                if (FAILED(wic->CreateStream(&stream)) ||
+                    FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(png->data()), DWORD(png->size()))) ||
+                    FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+                    FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&w, &h)) || !w || !h)
+                    continue;
+                IWICBitmapSource* source = frame.Get();
+                if (w != kCell || h != kCell)
+                {
+                    if (FAILED(wic->CreateBitmapScaler(&scaler)) ||
+                        FAILED(scaler->Initialize(frame.Get(), kCell, kCell, WICBitmapInterpolationModeFant)))
+                        continue;
+                    source = scaler.Get();
+                }
+                int x = (placed % kColumns) * kCell, y = (placed / kColumns) * kCell;
+                if (FAILED(wic->CreateFormatConverter(&conv)) ||
+                    FAILED(conv->Initialize(source, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)))
+                    continue;
+                // Rows of the cell are tex->GetPitch() apart in the texture.
+                std::vector<uint8_t> cell(size_t(kCell) * kCell * 4);
+                if (FAILED(conv->CopyPixels(nullptr, kCell * 4, UINT(cell.size()), cell.data())))
+                    continue;
+                for (int row = 0; row < kCell; row++)
+                    memcpy(tex->GetPixelsAt(x, y + row), cell.data() + size_t(row) * kCell * 4, kCell * 4);
+                float tw = float(tex->Width), th = float(tex->Height);
+                g_icons.uv.emplace_back(id, ImVec4(x / tw, y / th, (x + kCell) / tw, (y + kCell) / th));
+                placed++;
+            }
+            if (!placed)
+            {
+                IM_DELETE(tex);
+                LOG("[menu] couldn't decode the achievement pictures");
+                return;
+            }
+            tex->UseColors = true;
+            tex->UsedRect = ImTextureRect{ 0, 0, (unsigned short)tex->Width, (unsigned short)tex->Height };
+            ImGui::RegisterUserTexture(tex);
+            g_icons.tex = tex;
+            LOG("[menu] %d achievement pictures", placed);
+        }
+
+        // Draws a picture `size` wide; darker while locked. False (nothing
+        // drawn) if there is no picture.
+        bool Icon(uint32_t imageId, float size, bool locked)
+        {
+            if (!g_icons.tex)
+                return false;
+            for (auto& [id, uv] : g_icons.uv)
+                if (id == imageId)
+                {
+                    ImVec4 tint = locked ? ImVec4(0.35f, 0.35f, 0.35f, 0.9f) : ImVec4(1, 1, 1, 1);
+                    ImGui::ImageWithBg(g_icons.tex->GetTexRef(), ImVec2(size, size), ImVec2(uv.x, uv.y), ImVec2(uv.z, uv.w),
+                                       ImVec4(0, 0, 0, 0), tint);
+                    return true;
+                }
+            return false;
+        }
+
+        std::string AchievementName(const achievements::Info& a)
+        {
+            if (a.secret && !a.unlocked)
+                return "Secret achievement";
+            if (!a.name.empty())
+                return a.name;
+            return "Achievement " + std::to_string(a.id);
+        }
+
+        void DrawAchievementsPage()
+        {
+            std::vector<achievements::Info> list = achievements::List();
+            if (list.empty())
+            {
+                ImGui::TextWrapped("No achievements to show: the achievement list couldn't be read from the game's executable. "
+                                   "Achievements you earn are still saved.");
+                return;
+            }
+            uint32_t unlocked = 0, score = 0, maxScore = 0;
+            for (const auto& a : list)
+            {
+                maxScore += a.gamerscore;
+                if (a.unlocked)
+                {
+                    unlocked++;
+                    score += a.gamerscore;
+                }
+            }
+            static bool hideLocked = false;
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%u of %zu unlocked", unlocked, list.size());
+            ImGui::SameLine();
+            ImGui::TextDisabled("%u / %u G", score, maxScore);
+            ImGui::SameLine();
+            ImGui::Checkbox("Hide locked", &hideLocked);
+
+            float fs = ImGui::GetFontSize();
+            float iconSize = fs * 2.6f;
+            if (ImGui::BeginChild("##achievements", ImVec2(0, fs * 19.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened))
+            {
+                bool first = true;
+                for (const auto& a : list)
+                {
+                    if (hideLocked && !a.unlocked)
+                        continue;
+                    if (!first)
+                        ImGui::Separator();
+                    first = false;
+                    ImGui::PushID(a.id);
+                    if (!Icon(a.imageId, iconSize, !a.unlocked))
+                        ImGui::Dummy(ImVec2(iconSize, iconSize));
+                    ImGui::SameLine();
+                    ImGui::BeginGroup();
+                    std::string name = AchievementName(a);
+                    if (a.unlocked)
+                        ImGui::TextUnformatted(name.c_str());
+                    else
+                        ImGui::TextDisabled("%s", name.c_str());
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%u G", unsigned(a.gamerscore));
+                    const std::string& text = a.unlocked ? a.description : (a.secret ? std::string("Keep playing to unlock this secret achievement.")
+                                                                                      : (a.howTo.empty() ? a.description : a.howTo));
+                    if (!text.empty())
+                    {
+                        ImGui::PushTextWrapPos(0.0f);
+                        ImGui::TextDisabled("%s", text.c_str());
+                        ImGui::PopTextWrapPos();
+                    }
+                    if (a.unlocked && a.unlockedAt > 0)
+                    {
+                        time_t t = time_t(a.unlockedAt);
+                        tm local = {};
+                        localtime_s(&local, &t);
+                        char date[64];
+                        strftime(date, sizeof(date), "Unlocked %d %b %Y, %H:%M", &local);
+                        ImGui::TextDisabled("%s", date);
+                    }
+                    ImGui::EndGroup();
+                    ImGui::PopID();
+                }
+                if (first)
+                    ImGui::TextDisabled("Nothing unlocked yet.");
+            }
+            ImGui::EndChild();
+        }
+
+        // The popup when an achievement unlocks: bottom centre, fades in
+        // and out, takes no input.
+        void DrawToast(float width, float height, float alpha)
+        {
+            float fs = ImGui::GetFontSize();
+            ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height - fs * 2.5f), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
+            ImGui::SetNextWindowBgAlpha(0.88f);
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, fs * 0.8f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(fs * 0.7f, fs * 0.6f));
+            ImGuiWindowFlags wf = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
+                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing;
+            if (ImGui::Begin("##achievement", nullptr, wf))
+            {
+                if (Icon(g_toast.imageId, fs * 3.0f, false))
+                    ImGui::SameLine();
+                ImGui::BeginGroup();
+                ImGui::TextDisabled("Achievement unlocked");
+                std::string name = g_toast.name.empty() ? "Achievement " + std::to_string(g_toast.id) : g_toast.name;
+                if (g_toast.gamerscore)
+                    ImGui::Text("%u G - %s", unsigned(g_toast.gamerscore), name.c_str());
+                else
+                    ImGui::TextUnformatted(name.c_str());
+                ImGui::EndGroup();
+            }
+            ImGui::End();
+            ImGui::PopStyleVar(3);
         }
 
         void DrawSettingsPage()
@@ -573,6 +797,12 @@ namespace overlay
                         DrawControlsPage();
                         ImGui::EndTabItem();
                     }
+                    if (ImGui::BeginTabItem("Achievements"))
+                    {
+                        g_page = Page::Achievements;
+                        DrawAchievementsPage();
+                        ImGui::EndTabItem();
+                    }
                     ImGui::EndTabBar();
                 }
                 if (g_page != Page::Controls)
@@ -635,7 +865,7 @@ namespace overlay
 
     bool Available() { return g_ready; }
     bool IsOpen() { return g_open; }
-    bool Visible() { return g_ready && (g_open || g_hint); }
+    bool Visible() { return g_ready && (g_open || g_hint || g_toastActive || achievements::ToastWaiting()); }
 
     void Open()
     {
@@ -828,6 +1058,7 @@ namespace overlay
         g_startScale = st.renderScale;
         g_startAspect = st.aspectRatio;
         g_startName = st.playerName;
+        BuildIcons();
         // Shown for 10 seconds from the first frame (see Render).
         g_hint = settings::FirstRun() && !st.showLauncher;
         g_ready = true;
@@ -837,18 +1068,42 @@ namespace overlay
 
     void Render(ID3D12GraphicsCommandList* list, uint32_t width, uint32_t height)
     {
-        if (!g_ready || (!g_open && !g_hint))
+        if (!Visible())
             return;
         std::lock_guard lock(g_mutex);
         bool open = g_open;
         auto now = std::chrono::steady_clock::now();
-        if (!open && g_hintUntil == std::chrono::steady_clock::time_point{})
-            g_hintUntil = now + std::chrono::seconds(10);
-        if (!open && now > g_hintUntil)
+
+        // First-start hint: 10 seconds from the first frame it shows on.
+        bool hint = false;
+        if (g_hint && !open)
         {
-            g_hint = false;
-            return;
+            if (g_hintUntil == std::chrono::steady_clock::time_point{})
+                g_hintUntil = now + std::chrono::seconds(10);
+            if (now > g_hintUntil)
+                g_hint = false;
+            else
+                hint = true;
         }
+
+        // Achievement popups, one after another.
+        if (!g_toastActive && achievements::NextToast(g_toast))
+        {
+            g_toastStart = now;
+            g_toastActive = true;
+        }
+        float toastAlpha = 0.0f;
+        if (g_toastActive)
+        {
+            float t = std::chrono::duration<float>(now - g_toastStart).count();
+            if (t >= kToastFadeIn + kToastHold + kToastFadeOut)
+                g_toastActive = false;
+            else
+                toastAlpha = std::clamp(std::min(t / kToastFadeIn, (kToastFadeIn + kToastHold + kToastFadeOut - t) / kToastFadeOut), 0.0f, 1.0f);
+        }
+
+        if (!open && !hint && !g_toastActive)
+            return;
 
         // Sizes and text follow the window (designed for 720p).
         // The menu size setting (Larger on a Steam Deck) on top.
@@ -873,8 +1128,10 @@ namespace overlay
         ImGui::NewFrame();
         if (open)
             DrawMenu(float(width), float(height));
-        else
+        else if (hint)
             DrawHint(float(width));
+        if (g_toastActive)
+            DrawToast(float(width), float(height), toastAlpha);
         ImGui::Render();
         ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), list);
     }

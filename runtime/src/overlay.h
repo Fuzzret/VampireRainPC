@@ -1,5 +1,6 @@
 // In-game menu (Esc), drawn by the Direct3D 12 renderer over the game with
-// Dear ImGui: display settings, controls and key bindings, player name, quit.
+// Dear ImGui: display settings, controls and key bindings, player name,
+// achievements, quit. Also draws the popup when an achievement unlocks.
 // It replaces the Windows dialogs the Esc menu used to open; those are still
 // used when the game is built without Dear ImGui or the D3D12 renderer isn't
 // running (Available() is false).
