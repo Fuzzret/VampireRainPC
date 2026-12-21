@@ -12,6 +12,11 @@ set(RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../recomp_out" CACHE PATH "XenonReco
 set(XENONRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../XenonRecomp" CACHE PATH "XenonRecomp source folder (provides simde)")
 set(VR_ARCH "x86-64-v3" CACHE STRING "CPU level for the generated code (x86-64-v2 for CPUs without AVX2)")
 
+# For make_setup.ps1: build only the project's own code, as static libraries
+# without any game code. The setup program links them with the game code it
+# recompiles on the player's PC.
+option(VR_SETUP_LIBS "Build libraries for the setup program instead of the game" OFF)
+
 if(NOT EXISTS "${RECOMP_DIR}/ppc_recomp_shared.h")
     message(FATAL_ERROR "No generated code in ${RECOMP_DIR}. Run XenonRecomp first, or set -DRECOMP_DIR=...")
 endif()
@@ -22,8 +27,13 @@ endif()
 # ---------------------------------------------------------------------------
 # Generated code
 # ---------------------------------------------------------------------------
-file(GLOB RECOMP_SOURCES CONFIGURE_DEPENDS "${RECOMP_DIR}/ppc_recomp.*.cpp")
-list(APPEND RECOMP_SOURCES "${RECOMP_DIR}/ppc_func_mapping.cpp")
+if(VR_SETUP_LIBS)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/no_guest_code.cpp" "")
+    set(RECOMP_SOURCES "${CMAKE_CURRENT_BINARY_DIR}/no_guest_code.cpp")
+else()
+    file(GLOB RECOMP_SOURCES CONFIGURE_DEPENDS "${RECOMP_DIR}/ppc_recomp.*.cpp")
+    list(APPEND RECOMP_SOURCES "${RECOMP_DIR}/ppc_func_mapping.cpp")
+endif()
 
 add_library(guest_code STATIC ${RECOMP_SOURCES})
 target_include_directories(guest_code PUBLIC "${RECOMP_DIR}" "${XENONRECOMP_DIR}/thirdparty/simde")
@@ -95,6 +105,11 @@ if(EXISTS "${FFMPEG_DIR}/libavcodec/wmaprodec.c" AND EXISTS "${FFMPEG_DIR}/confi
     target_compile_definitions(ffmpeg_xma PRIVATE HAVE_AV_CONFIG_H _USE_MATH_DEFINES)
     if(WIN32)
         target_include_directories(ffmpeg_xma BEFORE PRIVATE "${FFMPEG_DIR}/compat/atomics/win32")
+        if(MINGW)
+            # FFmpeg's Windows configuration expects this Visual C++ header; empty will do.
+            file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/mingw/crtversion.h" "")
+            target_include_directories(ffmpeg_xma PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/mingw")
+        endif()
         target_link_libraries(ffmpeg_xma PUBLIC bcrypt)
     else()
         target_include_directories(ffmpeg_xma BEFORE PRIVATE "${FFMPEG_DIR}/compat/atomics/gcc")
@@ -125,7 +140,12 @@ set(XENIA_SOURCES
     "${XENIA_DIR}/xenia/gpu/register_file.cc"
     "${XENIA_DIR}/xenia/gpu/shader_interpreter.cc")
 
-add_executable(VampireRain ${RUNTIME_SOURCES} ${XENIA_SOURCES})
+if(VR_SETUP_LIBS)
+    add_library(VampireRain STATIC ${RUNTIME_SOURCES} ${XENIA_SOURCES})
+    set_target_properties(VampireRain PROPERTIES OUTPUT_NAME vr_runtime)
+else()
+    add_executable(VampireRain ${RUNTIME_SOURCES} ${XENIA_SOURCES})
+endif()
 target_include_directories(VampireRain PRIVATE "${XENIA_DIR}")
 target_link_libraries(VampireRain PRIVATE guest_code)
 if(VR_HAVE_FFMPEG)
@@ -172,6 +192,9 @@ endif()
 if(WIN32)
     target_compile_definitions(VampireRain PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_link_libraries(VampireRain PRIVATE xinput9_1_0 user32 gdi32 d3d12 dxgi xaudio2 ole32 oleaut32 ws2_32 winmm windowscodecs synchronization)
+endif()
+
+if(WIN32 AND NOT VR_SETUP_LIBS)
     # The DXC shader compiler (much faster than the built-in fxc) is loaded
     # from beside the exe; copy it from the Windows SDK if the build prompt
     # knows where that is. Without it the runtime falls back to fxc.
@@ -211,7 +234,7 @@ if(WIN32)
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VR_SDK_BIN}/dxcompiler.dll" "${VR_SDK_BIN}/dxil.dll" "${VR_ROOT}")
         endif()
     endif()
-else()
+elseif(NOT WIN32)
     find_package(Threads REQUIRED)
     target_link_libraries(VampireRain PRIVATE Threads::Threads)
 endif()

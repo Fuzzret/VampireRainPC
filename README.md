@@ -38,6 +38,18 @@ the executable on your computer.
 - Mods: replacement textures, sounds and game files (models, levels and so
   on), and patches to the game's data and code (see [Mods](#mods))
 
+## Installing
+
+The easy way: download the newest `VampireRainRecomp-Setup` zip from
+[Releases](https://github.com/Fuzzret/VampireRainPC/releases), extract all of it
+and run `VampireRainSetup.exe`. It asks for your disc image and builds the game;
+nothing else has to be installed. To update, run the new setup and choose the
+folder the game is in: the disc image isn't needed again, and saves, settings
+and mods are kept. It also applies code patches in `mods\code`, so run it again
+after changing those.
+
+The build tools and steps below are only for building from source.
+
 ## Requirements
 
 - Windows 10 or 11, 64-bit (or a Steam Deck or Linux PC through Proton, see
@@ -98,6 +110,12 @@ Other options:
 
 The `-Clean`, `-Force` and other options keep your `mods` folder; code
 patches in `mods\code` are applied each time the game code is recompiled.
+
+`make_setup.ps1 -Version <x.y.z>` makes the setup download for players, after
+`build.ps1` has run. It downloads its own compiler (llvm-mingw), builds this
+project's code into libraries, and packs those with the recompiler and the setup
+program (`tools\setup`). No game code goes in: that is recompiled and compiled on
+the player's PC.
 
 The in-game menu uses [Dear ImGui](https://github.com/ocornut/imgui) (MIT
 licence), which the builder downloads at a tested commit.
@@ -404,6 +422,7 @@ Things to test on a Deck (none of this has been tried on one yet):
 | `config/` | XenonRecomp configuration for this game (function bounds, jump tables) |
 | `patches/` | Changes to XenonRecomp needed for this game |
 | `tools/vr_tool/` | Disc extraction and executable decryption |
+| `make_setup.ps1`, `tools/setup/` | The setup program for players and the script that packs it |
 
 ## Credits and licenses
 
