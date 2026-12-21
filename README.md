@@ -48,6 +48,18 @@ folder the game is in: the disc image isn't needed again, and saves, settings
 and mods are kept. It also applies code patches in `mods\code`, so run it again
 after changing those.
 
+### Updates
+
+A copy installed this way asks GitHub for a newer release when the game starts
+and tells you if there is one. To install it, open the menu (Esc), go to
+Settings, Updates, and choose Download, then Install: the game closes, setup
+builds the new version in the same folder, and you can press Play. Nothing is
+downloaded unless you choose it, and the download is checked against the
+checksum GitHub publishes. The request to GitHub contains nothing about you or
+your game. To turn the check off, untick it there (`check_updates = 0` in
+`settings.ini`). Copies built from source, and copies under Proton, don't update
+themselves.
+
 The build tools and steps below are only for building from source.
 
 ## Requirements

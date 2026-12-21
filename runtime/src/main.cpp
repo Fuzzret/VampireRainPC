@@ -21,6 +21,7 @@
 #include "thread.h"
 #include "xma.h"
 #include "settings.h"
+#include "updater.h"
 #include "platform.h"
 #include "vfs.h"
 #include "xex_loader.h"
@@ -302,6 +303,7 @@ int main(int argc, char** argv)
         return GuestFunctionAt(pc);
     });
     InitVideo(dataDir);
+    updater::Start(settings::Get().checkUpdates);
 
     GuestThread* mainThread = CreateGuestThread(g_module.entryPoint, 0, 0,
                                                 std::max<uint32_t>(g_module.stackSize, 1u << 20), false, "main");

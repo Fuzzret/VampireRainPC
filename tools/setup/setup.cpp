@@ -51,6 +51,7 @@ namespace
     {
         fs::path iso, dir;
         bool shortcut = false;
+        DWORD waitFor = 0; // process to wait for first: the game that started this update
     };
 
     // What went wrong, in words for the player.
@@ -419,6 +420,15 @@ namespace
             if (!g_log)
                 throw SetupError{ L"Can't write to " + dir.wstring() + L"\nChoose a folder you can write to, such as one in your user folder or on another drive." };
         }
+        if (job.waitFor)
+        {
+            g_progress(0, L"Waiting for the game to close");
+            if (HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, job.waitFor))
+            {
+                WaitForSingleObject(h, 30000);
+                CloseHandle(h);
+            }
+        }
         Log("VampireRainRecomp " VR_VERSION " setup, into " + Utf8(dir.wstring()));
         Log(haveGame ? "using the game files already there" : "disc image " + Utf8(job.iso.wstring()));
         const fs::path exe = dir / L"VampireRain.exe";
@@ -592,7 +602,7 @@ namespace
     constexpr UINT kMsgProgress = WM_APP + 1, kMsgDone = WM_APP + 2;
     HWND g_window;
     std::thread g_worker;
-    bool g_running = false, g_installed = false, g_closeWhenDone = false;
+    bool g_running = false, g_installed = false, g_closeWhenDone = false, g_updating = false;
     int g_dpi = 96;
 
     std::wstring Text(int id)
@@ -659,9 +669,10 @@ namespace
         SetDlgItemTextW(g_window, kClose, g_running ? L"Cancel" : L"Close");
     }
 
-    void StartInstall()
+    void StartInstall(DWORD waitFor = 0)
     {
         Job job;
+        job.waitFor = waitFor;
         job.iso = PathFrom(kIso);
         job.dir = PathFrom(kDir);
         job.shortcut = IsDlgButtonChecked(g_window, kShortcut) == BST_CHECKED;
@@ -768,7 +779,7 @@ namespace
             UpdateControls();
             if (g_installed)
             {
-                SetDlgItemTextW(h, kStatus, L"Installed. You can delete the setup folder and keep the disc image as a backup.");
+                SetDlgItemTextW(h, kStatus, g_updating ? L"Updated." : L"Installed. You can delete the setup folder and keep the disc image as a backup.");
                 SetDlgItemTextW(h, kInstall, L"&Play");
             }
             else
@@ -791,7 +802,8 @@ namespace
         return DefWindowProcW(h, msg, wp, lp);
     }
 
-    int RunWindow()
+    // `update` (the game's updater): starts on the given install at once.
+    int RunWindow(const Job* update)
     {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES };
@@ -853,9 +865,20 @@ namespace
             SetDlgItemTextW(window, kDir, (fs::path(home) / L"Games" / L"Vampire Rain").c_str());
             CoTaskMemFree(home);
         }
+        if (update)
+        {
+            SetDlgItemTextW(window, kDir, update->dir.c_str());
+            CheckDlgButton(window, kShortcut, BST_UNCHECKED);
+        }
         UpdateControls();
         ShowWindow(window, SW_SHOWNORMAL);
         SetFocus(GetDlgItem(window, kIso));
+        if (update)
+        {
+            g_updating = true;
+            SetForegroundWindow(window);
+            StartInstall(update->waitFor);
+        }
 
         MSG msg;
         while (GetMessageW(&msg, nullptr, 0, 0) > 0)
@@ -900,6 +923,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     Job job;
+    bool update = false;
     std::error_code ec;
     for (int i = 1; i < argc; i++)
     {
@@ -907,11 +931,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--iso" && i + 1 < argc) job.iso = fs::absolute(argv[++i], ec);
         else if (a == L"--dir" && i + 1 < argc) job.dir = fs::absolute(argv[++i], ec);
         else if (a == L"--shortcut") job.shortcut = true;
+        else if (a == L"--update") update = true; // from the game: updates --dir, in the window
+        else if (a == L"--wait" && i + 1 < argc) job.waitFor = wcstoul(argv[++i], nullptr, 10);
         else
         {
             MessageBoxW(nullptr, L"Options: --iso <disc image> --dir <install folder> [--shortcut]", kTitle, MB_ICONINFORMATION);
             return 2;
         }
     }
-    return job.dir.empty() ? RunWindow() : RunCommandLine(job);
+    if (job.dir.empty())
+        return RunWindow(nullptr);
+    return update ? RunWindow(&job) : RunCommandLine(job);
 }

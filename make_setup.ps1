@@ -123,7 +123,7 @@ try { Run $xenonRecomp @("work/vampirerain.toml", "work/ppc_context.h") "Recompi
 Step "[4/5] This project's code, as libraries"
 # ---------------------------------------------------------------------------
 foreach ($arch in "x86-64-v2", "x86-64-v3") {
-    Run cmake (@("-S", (Join-Path $root "runtime"), "-B", "$build\$arch", "-DVR_SETUP_LIBS=ON", "-DVR_ARCH=$arch", "-DCMAKE_EXE_LINKER_FLAGS=-static -s",
+    Run cmake (@("-S", (Join-Path $root "runtime"), "-B", "$build\$arch", "-DVR_SETUP_LIBS=ON", "-DVR_VERSION=$Version", "-DVR_ARCH=$arch", "-DCMAKE_EXE_LINKER_FLAGS=-static -s",
                  "-DRECOMP_DIR=$(Slashes "$gen\recomp_out")", "-DXENONRECOMP_DIR=$xrSource",
                  "-DFFMPEG_DIR=$(Slashes (Join-Path $deps 'FFmpeg'))", "-DIMGUI_DIR=$(Slashes (Join-Path $deps 'imgui'))") + $common) "Configuring the runtime"
     Run ninja @("-C", "$build\$arch") "Building the runtime ($arch)"
@@ -146,7 +146,7 @@ foreach ($arch in "x86-64-v2", "x86-64-v3") {
     foreach ($lib in "libvr_runtime.a", "libimgui.a", "libffmpeg_xma.a") { Copy-Item "$build\$arch\$lib" "$files\lib\$arch" }
 }
 # Windows libraries to link, as in runtime\CMakeLists.txt.
-$systemLibs = "xinput9_1_0 user32 gdi32 d3d12 dxgi d3dcompiler_47 dwmapi xaudio2_9 ole32 oleaut32 ws2_32 winmm windowscodecs synchronization comctl32 comdlg32 shell32 bcrypt uuid dxguid ksguid"
+$systemLibs = "xinput9_1_0 user32 gdi32 d3d12 dxgi d3dcompiler_47 dwmapi xaudio2_9 ole32 oleaut32 ws2_32 winmm windowscodecs synchronization comctl32 comdlg32 shell32 bcrypt uuid dxguid ksguid winhttp"
 Set-Content "$files\lib\link.txt" (($systemLibs -split " " | ForEach-Object { "-l$_" }) -join "`n") -Encoding ASCII
 Copy-Item (Join-Path $root "runtime\src\guest_checks.h"), "$gen\work\ppc_context.h" "$files\include"
 foreach ($header in "ppc_config.h", "ppc_context.h", "ppc_recomp_shared.h") {

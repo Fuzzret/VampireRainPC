@@ -12,6 +12,10 @@ set(RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../recomp_out" CACHE PATH "XenonReco
 set(XENONRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../XenonRecomp" CACHE PATH "XenonRecomp source folder (provides simde)")
 set(VR_ARCH "x86-64-v3" CACHE STRING "CPU level for the generated code (x86-64-v2 for CPUs without AVX2)")
 
+# The release this is, for the updater. Empty in builds from source, which
+# then never look for updates.
+set(VR_VERSION "" CACHE STRING "Release version (x.y.z), set by make_setup.ps1")
+
 # For make_setup.ps1: build only the project's own code, as static libraries
 # without any game code. The setup program links them with the game code it
 # recompiles on the player's PC.
@@ -147,6 +151,7 @@ else()
     add_executable(VampireRain ${RUNTIME_SOURCES} ${XENIA_SOURCES})
 endif()
 target_include_directories(VampireRain PRIVATE "${XENIA_DIR}")
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/updater.cpp" PROPERTIES COMPILE_DEFINITIONS "VR_VERSION=\"${VR_VERSION}\"")
 target_link_libraries(VampireRain PRIVATE guest_code)
 if(VR_HAVE_FFMPEG)
     target_link_libraries(VampireRain PRIVATE ffmpeg_xma)
@@ -191,7 +196,7 @@ endif()
 
 if(WIN32)
     target_compile_definitions(VampireRain PRIVATE _CRT_SECURE_NO_WARNINGS)
-    target_link_libraries(VampireRain PRIVATE xinput9_1_0 user32 gdi32 d3d12 dxgi xaudio2 ole32 oleaut32 ws2_32 winmm windowscodecs synchronization)
+    target_link_libraries(VampireRain PRIVATE xinput9_1_0 user32 gdi32 d3d12 dxgi xaudio2 ole32 oleaut32 ws2_32 winmm windowscodecs synchronization winhttp bcrypt shell32)
 endif()
 
 if(WIN32 AND NOT VR_SETUP_LIBS)
