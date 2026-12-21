@@ -2378,6 +2378,43 @@ namespace d3d12
     }
 
     // ----------------------------------------------------------------------
+    // Creates g.device on the first GPU that can run the renderer. Windows
+    // lists the default one first (the user's choice in Settings > Graphics,
+    // where set); the others are tried after it, so a PC with an old or basic
+    // GPU next to a capable one still gets the Direct3D 12 renderer.
+    static bool PickDevice()
+    {
+        ComPtr<IDXGIAdapter1> adapter;
+        for (UINT i = 0; g.factory->EnumAdapters1(i, adapter.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND; i++)
+        {
+            DXGI_ADAPTER_DESC1 desc = {};
+            if (!adapter || FAILED(adapter->GetDesc1(&desc)))
+                continue;
+            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+                continue; // Microsoft Basic Render Driver
+            char name[256] = {};
+            WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name, sizeof(name) - 1, nullptr, nullptr);
+            ComPtr<ID3D12Device> device;
+            HRESULT hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device));
+            if (FAILED(hr))
+            {
+                LOG("[d3d12] GPU %u: %s - no Direct3D 12 (0x%08lX)", i, name, (unsigned long)hr);
+                continue;
+            }
+            D3D12_FEATURE_DATA_D3D12_OPTIONS opts = {};
+            device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opts, sizeof(opts));
+            if (!opts.ROVsSupported)
+            {
+                LOG("[d3d12] GPU %u: %s - no rasterizer ordered views", i, name);
+                continue;
+            }
+            LOG("[d3d12] using GPU %u: %s (%llu MB)", i, name, (unsigned long long)(desc.DedicatedVideoMemory >> 20));
+            g.device = device;
+            return true;
+        }
+        return false;
+    }
+
     bool Init(void* hwnd, const std::string& cacheDir)
     {
         g.hwnd = static_cast<HWND>(hwnd);
@@ -2413,13 +2450,9 @@ namespace d3d12
         }
         if (!Check(CreateDXGIFactory1(IID_PPV_ARGS(&g.factory)), "CreateDXGIFactory1"))
             return false;
-        if (!Check(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&g.device)), "D3D12CreateDevice"))
-            return false;
-        D3D12_FEATURE_DATA_D3D12_OPTIONS opts = {};
-        g.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opts, sizeof(opts));
-        if (!opts.ROVsSupported)
+        if (!PickDevice())
         {
-            LOG("[d3d12] the GPU doesn't support rasterizer ordered views; using the software renderer");
+            LOG("[d3d12] no GPU with Direct3D 12 and rasterizer ordered views; using the software renderer");
             // vkd3d-proton maps ROVs to VK_EXT_fragment_shader_interlock. On AMD
             // (Steam Deck) Mesa's RADV has it from Mesa 23.2 on.
             if (platform::UnderWine())

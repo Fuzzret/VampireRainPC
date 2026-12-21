@@ -55,13 +55,16 @@ Without `--verbose` it holds startup, settings, warnings and errors only.
 | `src/format.cpp` | `sprintf` / `vsprintf` / `_vsnprintf` / `DbgPrint` over guest varargs |
 | `src/xam.cpp` | Controller input (XInput), user profile, UI, content, network (offline) |
 | `src/achievements.*` | Achievement list from the XEX's title resource (XDBF), unlocks from `XUserWriteAchievements` (XGI message 0xB0008 in `net.cpp`), saved to `<data>/achievements.txt`; the popup and Achievements tab are in `overlay.cpp` |
-| `src/video.cpp` | `Vd*` functions + GPU stand-in (ring-buffer read-pointer echo, 60 Hz vblank, 120 Hz in 60 fps logic mode) |
+| `src/video.cpp` + `src/gpu.cpp` | `Vd*` functions, the GPU command processor, vblank (60 Hz, 120 Hz in 60 fps logic mode) |
+| `src/d3d12/` | The Direct3D 12 renderer: draws, EDRAM emulation, textures, in-between frames, shader cache |
+| `src/raster.cpp` | Software renderer (slow; the fallback, and a reference for checking the other) |
+| `src/shader_translator.*` | Xbox 360 shader microcode to HLSL |
 | `src/logic_rate.*` | Experimental 60 fps game logic: vblank rate, timing fixes held at their 60 fps values, and a finder that counts the game's reads of frame-rate values with data breakpoints |
 | `src/net.cpp` | The game's network calls (sockets, XNet, QoS, sessions) over LAN, or over the internet tunnel |
 | `src/net_tunnel.*` | Internet play: the game's traffic over one UDP port, virtual addresses, relaying, UPnP |
 | `tools/relay/` | `VampireRainRelay` (passes packets between players) and `tunnel_test` (tests for the tunnel, run with `tunnel_test.sh`) |
-| `src/audio.cpp` | XAudio driver callback at console rate (no output yet), XMA contexts |
-| `src/stubs.cpp` | **Generated** logged stubs for the 28 imports not implemented yet |
+| `src/audio.cpp` + `src/xma.cpp` | XAudio driver callback at console rate, XAudio2 output, XMA contexts and decoding |
+| `src/stubs.cpp` | **Generated** logged stubs for the 9 imports not implemented yet |
 | `src/guest_checks.h` | Force-included into generated code: reports indirect calls to unknown functions |
 | `tools/gen_stubs.py` | Regenerates `stubs.cpp` after you implement more functions |
 
@@ -82,28 +85,28 @@ come from the stack automatically), then run `python tools/gen_stubs.py`.
 
 ## Status
 
-Tested by building and running against the real game code and disc files:
-the game boots, sets up its heaps, names and starts its 9 threads, initializes
-the GPU ring buffer and interrupt callback, opens its pack files
-(`pack\common\*.opb/.dpb/.tpb`) and reads them, and creates its draw thread.
+The game runs: Direct3D 12 graphics (with a software renderer as fallback),
+sound (XMA decoding, XAudio2 output), saves, achievements, controller, keyboard
+and mouse input, and multiplayer over LAN or the internet.
 
-It then crashes in effect/resource setup (`sub_824831C0`, called from
-`sub_82483310` <- `sub_82484A70`): an object of the class with vtable
-`820A0BE8` is given a data pointer (`+132`, set in `sub_824834D8` from field
-`+4` of a load descriptor in `sub_82480D48`) to an aligned little-endian
-texture-name list in `common.dpb`, but reads it with a packed layout (fields
-at offsets 9/11/17/23/31/55). Either the descriptor points at the wrong
-resource or the wrong reader class is chosen for it. Next step: trace where
-the descriptor passed to `sub_82480D48` is built from the pack's table of
-contents, and compare with Xenia (the emulator) running the same game.
+At startup the renderer goes through the GPUs in the order Windows lists them
+and uses the first with Direct3D 12 and rasterizer ordered views. The log names
+the one it uses, and says why any before it were passed over.
 
 ## Not done yet
 
-- **Graphics**: no renderer. The GPU stand-in only keeps the game from
-  waiting. A real one parses the PM4 command stream in the ring buffer and
-  draws with Vulkan/D3D12 (see Xenia's GPU code, and Unleashed Recompiled's
-  approach of hooking D3D calls instead).
-- **Audio output**, **XMA decoding**, **saves** (`XamContentCreateEx` is a
-  stub), **profile settings**, **SEH unwinding** (`RtlUnwind`,
-  `__C_specific_handler`).
+- **Voice chat**: the four `XamVoice*` functions are stubs, so the game sees no
+  headset. What is known from the recompiled code, for whoever implements it:
+  - `XamVoiceCreate(user, 15, handle*)`, `XamVoiceSubmitPacket(handle,
+    direction, packet*)` with direction 0 = play and 1 = record.
+  - The packet: `+0` status (0x103 while pending), `+4` bytes done, `+8` buffer,
+    `+12` buffer size, `+20` format (1 = 4-bit samples, 0 = 16-bit PCM).
+  - The 4-bit samples look like G.726 ADPCM (encoder step in `sub_824EC360`),
+    first sample in the low half of each byte.
+- **60 fps game logic**: which of the game's timing values have to change isn't
+  known (see the main README).
+- **SEH unwinding** (`RtlUnwind`, `RtlCaptureContext`, `__C_specific_handler`):
+  stubs.
+- **Points and lines in the software renderer** (the Direct3D 12 one draws them,
+  points as single pixels; no visible point draws have been seen in the game).
 - `NtSuspendThread` on *another running* thread is only counted, not enforced.
