@@ -1003,7 +1003,10 @@ namespace raster
         st.paramGenPos = contextMisc.param_gen_pos;
         st.perspective = !scMode.persp_corr_dis;
 
-        if (!st.colorPass && !st.hasDepth)
+        // Nothing written: a depth-only pass without depth, or every color
+        // channel masked off (the game's GPU setup draws points like that).
+        bool colorWritten = std::any_of(std::begin(st.rt), std::end(st.rt), [](const RenderTarget& rt) { return rt.enabled; });
+        if (!colorWritten && !st.hasDepth)
             return;
 
         // Scissor: window scissor (+ window offset), screen scissor, surface.

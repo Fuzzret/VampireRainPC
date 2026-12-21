@@ -1,0 +1,75 @@
+# Builds and tests the parts that need no game files. (The game itself can't be
+# built here: its code is recompiled from each player's own disc.)
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  relay-linux:
+    name: Relay and tunnel tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          mkdir bin
+          g++ -std=c++20 -O2 -pthread -I runtime/src runtime/src/net_tunnel.cpp runtime/tools/relay/relay.cpp -o bin/vr_relay
+          g++ -std=c++20 -O2 -pthread -I runtime/src runtime/src/net_tunnel.cpp runtime/tools/relay/tunnel_test.cpp -o bin/tunnel_test
+      - name: Test
+        run: sh runtime/tools/relay/tunnel_test.sh bin
+
+  tools-windows:
+    name: Relay, vr_tool and scripts (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the PowerShell scripts parse
+        run: |
+          foreach ($file in "build.ps1", "package.ps1") {
+              $errors = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors)
+              if ($errors) { $errors; exit 1 }
+          }
+      - name: Fetch XenonRecomp at the pinned commit and patch it
+        run: |
+          $ref = [regex]::Match((Get-Content build.ps1 -Raw), 'XenonRecomp\.git"; Ref = "([0-9a-f]{40})"').Groups[1].Value
+          if (-not $ref) { throw "XenonRecomp's commit not found in build.ps1" }
+          git init --quiet deps/XenonRecomp
+          git -C deps/XenonRecomp config core.autocrlf false
+          git -C deps/XenonRecomp fetch --quiet --depth 1 https://github.com/hedge-dev/XenonRecomp.git $ref
+          if ($LASTEXITCODE) { exit 1 }
+          git -C deps/XenonRecomp checkout --quiet FETCH_HEAD
+          git -C deps/XenonRecomp -c core.autocrlf=false submodule update --init --recursive --depth 1
+          if ($LASTEXITCODE) { exit 1 }
+          git -C deps/XenonRecomp apply --ignore-whitespace --whitespace=nowarn "$PWD/patches/xenonrecomp.patch"
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Build vr_tool
+        run: |
+          cmake -S tools/vr_tool -B tools/build -T ClangCL
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build tools/build --config Release
+      - name: Build the relay and the tunnel tests
+        run: |
+          New-Item -ItemType Directory bin | Out-Null
+          # Visual Studio's own Clang, like build.ps1: the one on PATH can be too old for its headers.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $clang = Join-Path $vs "VC\Tools\Llvm\x64\bin\clang++.exe"
+          $common = "-std=c++20", "-O2", "-I", "runtime/src", "runtime/src/net_tunnel.cpp"
+          $libs = "-lws2_32", "-lole32", "-loleaut32"
+          & $clang @common runtime/tools/relay/relay.cpp -o bin/vr_relay.exe @libs
+          if ($LASTEXITCODE) { exit 1 }
+          & $clang @common runtime/tools/relay/tunnel_test.cpp -o bin/tunnel_test.exe @libs
+      - name: Test
+        shell: bash
+        run: sh runtime/tools/relay/tunnel_test.sh bin
