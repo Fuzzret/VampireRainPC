@@ -76,6 +76,10 @@ namespace settings
         std::string internetPassword;      // optional: only players with the same one can connect
         bool upnp = true;                  // ask the router to open internetPort (UPnP)
 
+        // Ask GitHub at startup whether there is a new version (updater.h).
+        // Nothing is downloaded until the player chooses to.
+        bool checkUpdates = true;
+
         Settings() { input::DefaultBindings(keys); }
     };
 

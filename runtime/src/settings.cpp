@@ -122,6 +122,7 @@ namespace settings
             else if (k == "join_address") g_settings.joinAddress = v.substr(0, 200);
             else if (k == "internet_password") g_settings.internetPassword = v.substr(0, 64);
             else if (k == "upnp") g_settings.upnp = n != 0;
+            else if (k == "check_updates") g_settings.checkUpdates = n != 0;
             else if (k.rfind("bind_", 0) == 0)
             {
                 for (int a = 0; a < input::ActionCount; a++)
@@ -217,6 +218,9 @@ namespace settings
           << "; optional: only players with the same password can connect\n"
           << "internet_password = " << g_settings.internetPassword << "\n"
           << "upnp = " << (g_settings.upnp ? 1 : 0) << "\n";
+        f << "[updates]\n"
+          << "; 1 = ask GitHub for a new version when the game starts (installed copies only; it only downloads if you choose to)\n"
+          << "check_updates = " << (g_settings.checkUpdates ? 1 : 0) << "\n";
         f << "[launcher]\n"
 #ifdef VR_HAVE_IMGUI
           << "; 1 = open the settings window before the game starts (the same settings are in the Esc menu)\n"

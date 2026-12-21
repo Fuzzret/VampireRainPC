@@ -8,6 +8,7 @@
 #include "kernel.h"
 #include "net_tunnel.h"
 #include "settings.h"
+#include "updater.h"
 #include "logic_rate.h"
 #include "d3d12/d3d12_backend.h"
 
@@ -91,6 +92,10 @@ namespace overlay
         std::string g_startJoin, g_startPassword;
 
         std::chrono::steady_clock::time_point g_hintUntil{};
+        // "Version x is available" at startup, once.
+        std::atomic<bool> g_updateHint{ false };
+        std::chrono::steady_clock::time_point g_updateHintUntil{};
+        bool g_updateAsked = false; // the "Install the update?" question is showing
 
         ImGuiStyle g_baseStyle;
         float g_scale = 0.0f;
@@ -590,6 +595,7 @@ namespace overlay
                 ImGui::TextDisabled("Fixes only apply while Game logic is set to 60 fps.");
         }
         void DrawInternetSettings();
+        void DrawUpdates();
 
         void DrawSettingsPage()
         {
@@ -729,9 +735,95 @@ namespace overlay
             if (st.playerName != g_startName)
                 Note("Used from the next start.");
             DrawInternetSettings();
+            DrawUpdates();
 
             ImGui::SeparatorText("Startup");
             ImGui::Checkbox("Open the settings window before the game starts", &st.showLauncher);
+        }
+
+        // Updates (updater.h). Copies built from source have none.
+        void DrawUpdates()
+        {
+            updater::Status us = updater::Get();
+            if (!us.enabled)
+                return;
+            using updater::State;
+            ImGui::SeparatorText("Updates");
+            ImGui::Checkbox("Check for new versions when the game starts", &settings::Get().checkUpdates);
+            switch (us.state)
+            {
+            case State::Checking:
+                ImGui::TextUnformatted("Checking...");
+                break;
+            case State::Available:
+                ImGui::TextWrapped("Version %s is available (this is %s).", us.version.c_str(), updater::Version());
+                if (us.canInstall)
+                {
+                    char label[64];
+                    snprintf(label, sizeof(label), "Download (%.0f MB)", double(us.total) / 1e6);
+                    if (ImGui::Button(label))
+                        updater::Download();
+                    ImGui::SameLine();
+                }
+                if (ImGui::Button("Open the download page"))
+                    updater::OpenReleasePage();
+                break;
+            case State::Downloading:
+                ImGui::ProgressBar(us.total ? float(double(us.done) / double(us.total)) : 0.0f, ImVec2(ImGui::GetFontSize() * 14.0f, 0));
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel##update"))
+                    updater::Cancel();
+                ImGui::TextDisabled("You can keep playing while it downloads.");
+                break;
+            case State::Unpacking:
+                ImGui::TextUnformatted("Unpacking...");
+                break;
+            case State::Ready:
+                ImGui::TextWrapped("Version %s is ready to install.", us.version.c_str());
+                if (ImGui::Button("Install and close the game..."))
+                    g_updateAsked = true;
+                break;
+            default:
+                if (us.state == State::Failed)
+                    ImGui::TextWrapped("Updating didn't work: %s.", us.error.c_str());
+                else if (us.state == State::UpToDate)
+                    ImGui::Text("This is the newest version (%s).", updater::Version());
+                else
+                    ImGui::Text("This is version %s.", updater::Version());
+                if (ImGui::Button("Check now"))
+                    updater::Check();
+                break;
+            }
+        }
+
+        void DrawUpdateQuestion(float width, float height)
+        {
+            const char* title = "Install the update?";
+            if (g_updateAsked && !ImGui::IsPopupOpen(title))
+                ImGui::OpenPopup(title);
+            ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+                return;
+            ImGui::TextUnformatted("The game closes and is built again, which takes a few minutes.");
+            ImGui::TextUnformatted("Progress since your last save will be lost.");
+            ImGui::Spacing();
+            float bw = ImGui::GetFontSize() * 7.0f;
+            if (ImGui::Button("Install", ImVec2(bw, 0)))
+            {
+                g_updateAsked = false;
+                ImGui::CloseCurrentPopup();
+                settings::Save();
+                if (updater::Install())
+                    Post(kMsgQuit);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(bw, 0)) || !g_updateAsked)
+            {
+                g_updateAsked = false;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SetItemDefaultFocus();
+            ImGui::EndPopup();
         }
 
         // Internet play: how to host or join, and whether it's working.
@@ -932,10 +1024,12 @@ namespace overlay
                     g_captureRow = -1;
                 else if (g_quitAsked)
                     g_quitAsked = false;
+                else if (g_updateAsked)
+                    g_updateAsked = false;
                 else if (idle)
                     Post(kMsgClose);
             }
-            if (idle && g_captureRow < 0 && !g_quitAsked)
+            if (idle && g_captureRow < 0 && !g_quitAsked && !g_updateAsked)
             {
                 // Pages in tab order: Settings, Controls, Achievements.
                 constexpr int kPages = int(Page::Achievements) + 1;
@@ -1022,6 +1116,7 @@ namespace overlay
                     ImGui::EndPopup();
                 }
             }
+            DrawUpdateQuestion(width, height);
             DrawKeyboard(width, height);
             ImGui::End();
 
@@ -1032,14 +1127,16 @@ namespace overlay
             g_activeLastFrame = ImGui::IsAnyItemActive();
         }
 
-        void DrawHint(float width)
+        void DrawHint(float width, const std::string& update)
         {
             float fs = ImGui::GetFontSize();
             ImGui::SetNextWindowPos(ImVec2(width - fs, fs), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
             ImGui::SetNextWindowBgAlpha(0.6f);
             ImGuiWindowFlags wf = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing;
-            if (ImGui::Begin("##hint", nullptr, wf))
+            if (ImGui::Begin("##hint", nullptr, wf) && !update.empty())
+                ImGui::Text("Version %s is available. Press Esc and look under Updates.", update.c_str());
+            else
                 ImGui::TextUnformatted(input::PadForPlayer(0) >= 0 ? "Press Esc, or Back + Start on the controller, for settings and controls"
                                                                    : "Press Esc for settings and controls");
             ImGui::End();
@@ -1048,7 +1145,12 @@ namespace overlay
 
     bool Available() { return g_ready; }
     bool IsOpen() { return g_open; }
-    bool Visible() { return g_ready && (g_open || g_hint || g_toastActive || achievements::ToastWaiting()); }
+    bool Visible()
+    {
+        if (updater::TakeNotice())
+            g_updateHint = true;
+        return g_ready && (g_open || g_hint || g_updateHint || g_toastActive || achievements::ToastWaiting());
+    }
 
     void Open()
     {
@@ -1064,6 +1166,7 @@ namespace overlay
         g_quitAsked = false;
         g_captureRow = -1;
         g_hint = false;
+        g_updateHint = false;
         g_keyboardOpen = false;
         g_pageRequest = -1;
         g_popupLastFrame = g_activeLastFrame = false;
@@ -1097,7 +1200,7 @@ namespace overlay
             std::lock_guard lock(g_mutex);
             g_open = false;
             g_captureRow = -1;
-            g_quitAsked = false;
+            g_quitAsked = g_updateAsked = false;
             g_keyboardOpen = false;
             ImGui::GetIO().ClearInputKeys();
         }
@@ -1120,9 +1223,9 @@ namespace overlay
                 g_captureRow = -1;
                 return;
             }
-            if (g_quitAsked)
+            if (g_quitAsked || g_updateAsked)
             {
-                g_quitAsked = false;
+                g_quitAsked = g_updateAsked = false;
                 return;
             }
         }
@@ -1276,6 +1379,18 @@ namespace overlay
                 hint = true;
         }
 
+        // New version notice, the same way.
+        std::string update;
+        if (g_updateHint && !open && !hint)
+        {
+            if (g_updateHintUntil == std::chrono::steady_clock::time_point{})
+                g_updateHintUntil = now + std::chrono::seconds(10);
+            if (now > g_updateHintUntil)
+                g_updateHint = false;
+            else
+                update = updater::Get().version;
+        }
+
         // Achievement popups, one after another.
         if (!g_toastActive && achievements::NextToast(g_toast))
         {
@@ -1292,7 +1407,7 @@ namespace overlay
                 toastAlpha = std::clamp(std::min(t / kToastFadeIn, (kToastFadeIn + kToastHold + kToastFadeOut - t) / kToastFadeOut), 0.0f, 1.0f);
         }
 
-        if (!open && !hint && !g_toastActive)
+        if (!open && !hint && update.empty() && !g_toastActive)
             return;
 
         // Sizes and text follow the window (designed for 720p).
@@ -1318,8 +1433,8 @@ namespace overlay
         ImGui::NewFrame();
         if (open)
             DrawMenu(float(width), float(height));
-        else if (hint)
-            DrawHint(float(width));
+        else if (hint || !update.empty())
+            DrawHint(float(width), update);
         if (g_toastActive)
             DrawToast(float(width), float(height), toastAlpha);
         ImGui::Render();

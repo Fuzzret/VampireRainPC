@@ -10,7 +10,8 @@ your own disc. Nothing else needs to be installed.
    press Install. It takes about 10 to 30 minutes.
 3. Play with VampireRain.exe in the install folder, or the desktop shortcut.
 
-Updating: run the new setup and choose the folder the game is already in. The
+Updating: the game tells you when there is a new version (menu, Settings,
+Updates). Or run the new setup and choose the folder the game is already in. The
 disc image isn't needed again, and saves, settings and mods are kept.
 
 To remove the game, delete its folder. Saves are in "userdata" inside it.
