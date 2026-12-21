@@ -484,17 +484,18 @@ namespace
         DWORD iconCode = 1;
         Run(tool, { L"icon", std::wstring(kGameDir) + L"/default.xex", L"work/icon.ico" }, dir, iconCode); // optional
         // Code patches (mods\code, see the README) go into a copy, which is
-        // then what gets recompiled and what the game loads.
+        // then what gets recompiled and what the game loads. The copy stays in
+        // setup_temp until the end: a stopped update must leave the old one,
+        // which the old VampireRain.exe was made from.
         bool patches = false;
         for (fs::directory_iterator it(dir / L"mods" / L"code", ec), end; !ec && it != end; it.increment(ec))
             patches = patches || _wcsicmp(it->path().extension().c_str(), L".txt") == 0;
-        fs::remove(work / L"default_mod.xex", ec);
         if (patches)
         {
             Log("applying the code patches in mods\\code");
-            RunChecked(L"Applying the code patches in mods\\code", tool, { L"patch", L"work/default_dec.xex", L"work/default_mod.xex", L"mods/code" }, dir);
+            RunChecked(L"Applying the code patches in mods\\code", tool, { L"patch", L"work/default_dec.xex", L"setup_temp/default_mod.xex", L"mods/code" }, dir);
         }
-        Copy(patches ? work / L"default_mod.xex" : work / L"default_dec.xex", temp / L"work" / L"default_dec.xex");
+        Copy(patches ? temp / L"default_mod.xex" : work / L"default_dec.xex", temp / L"work" / L"default_dec.xex");
         Copy(files / L"config" / L"vampirerain.toml", temp / L"work" / L"vampirerain.toml");
         Copy(files / L"config" / L"switch_tables.toml", temp / L"work" / L"switch_tables.toml");
 
@@ -548,6 +549,10 @@ namespace
         // --- Put everything in place ---
         g_progress(97, L"Finishing");
         Copy(temp / L"VampireRain.exe", exe);
+        if (patches)
+            Copy(temp / L"default_mod.xex", work / L"default_mod.xex");
+        else
+            fs::remove(work / L"default_mod.xex", ec);
         for (const wchar_t* name : { L"dxcompiler.dll", L"dxil.dll" })
             Copy(files / L"dxc" / name, dir / name);
         Copy(files / L"tools" / L"VampireRainRelay.exe", dir / L"VampireRainRelay.exe");
