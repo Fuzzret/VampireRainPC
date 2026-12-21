@@ -95,7 +95,10 @@ namespace
         d.files++;
         d.bytes += size;
         if (d.files % 200 == 0)
+        {
             printf("  %llu files, %llu MB...\n", (unsigned long long)d.files, (unsigned long long)(d.bytes >> 20));
+            fflush(stdout); // the setup program shows it
+        }
         return true;
     }
 

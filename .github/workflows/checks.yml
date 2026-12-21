@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check the PowerShell scripts parse
         run: |
-          foreach ($file in "build.ps1", "package.ps1") {
+          foreach ($file in "build.ps1", "package.ps1", "make_setup.ps1") {
               $errors = $null
               [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors)
               if ($errors) { $errors; exit 1 }

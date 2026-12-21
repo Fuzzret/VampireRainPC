@@ -18,8 +18,8 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 
 # What goes in (paths relative to the repository folder).
 $items = @(
-    "README.md", "LICENSE", "build.ps1", "package.ps1", ".gitignore",
-    "config", "patches", "tools\vr_tool",
+    "README.md", "LICENSE", "build.ps1", "package.ps1", "make_setup.ps1", ".gitignore",
+    "config", "patches", "tools\vr_tool", "tools\setup",
     "runtime\CMakeLists.txt", "runtime\README.md", "runtime\src", "runtime\third_party", "runtime\tools"
 )
 foreach ($item in $items) {
