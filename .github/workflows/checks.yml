@@ -62,11 +62,14 @@ jobs:
       - name: Build the relay and the tunnel tests
         run: |
           New-Item -ItemType Directory bin | Out-Null
+          # Visual Studio's own Clang, like build.ps1: the one on PATH can be too old for its headers.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $clang = Join-Path $vs "VC\Tools\Llvm\x64\bin\clang++.exe"
           $common = "-std=c++20", "-O2", "-I", "runtime/src", "runtime/src/net_tunnel.cpp"
           $libs = "-lws2_32", "-lole32", "-loleaut32"
-          clang++ @common runtime/tools/relay/relay.cpp -o bin/vr_relay.exe @libs
+          & $clang @common runtime/tools/relay/relay.cpp -o bin/vr_relay.exe @libs
           if ($LASTEXITCODE) { exit 1 }
-          clang++ @common runtime/tools/relay/tunnel_test.cpp -o bin/tunnel_test.exe @libs
+          & $clang @common runtime/tools/relay/tunnel_test.cpp -o bin/tunnel_test.exe @libs
       - name: Test
         shell: bash
         run: sh runtime/tools/relay/tunnel_test.sh bin
