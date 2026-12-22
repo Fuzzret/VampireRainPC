@@ -27,7 +27,9 @@ the executable on your computer.
   controller alone
 - Full sound (XMA audio)
 - Multiplayer through the game's Xbox Live menus: host and join games with
-  other PCs on your network, or with friends over the internet
+  other PCs on your network, or with friends over the internet, with
+  optional voice chat
+- Sharp picture with Windows display scaling: window sizes are real pixels
 - In-game menu (Esc) for display, control and online settings, drawn inside the
   game window; the settings window from earlier versions is still there with
   `--launcher`
@@ -301,35 +303,25 @@ changed by them.
 Normally the game runs its logic at 30 frames a second and the extra frames
 are blended. Setting **Game logic** to **60 fps** in the menu (or
 `logic_fps = 60` in `userdata\settings.ini`, or `--logic-fps 60`) makes the
-game itself run at 60: the emulated display refresh runs at 120 Hz, and the
-game still waits for two refreshes per frame. It switches at once, so you can
-flip back and forth to compare.
+game itself run at 60. The game's time step is changed to 1/60 second and the
+camera's turn speed is halved, so things move at their normal speed. It
+switches at once, so you can flip back and forth to compare.
 
-On its own this makes most of the game run **twice as fast**, because the
-game moves things by a fixed step every frame. To fix that, the game's own
-timing values (such as 1/30 of a second per frame) have to be held at their
-60 fps values (1/60). Which of the game's values those are isn't known yet,
-so the menu helps you find them:
+Checked so far: running, walking and turning are as fast as at 30 fps.
 
-1. Set Game logic to 60 fps, open **60 fps timing fixes (advanced)** in the
-   Settings tab and press **Find timing values**.
-2. Close the menu and play normally for a minute or two (walk, shoot, let
-   enemies move) while the game's reads of each value are counted.
-3. Open the menu again. Values read about once per frame (60 or more a
-   second) are listed first. Tick one, play, and see whether the speed is
-   right; untick it if anything else changes (camera angle, distances,
-   effects). Ticked values are saved in `logic60_fixes` in `settings.ini`
-   and used whenever Game logic is 60.
+Known to be wrong or not checked:
 
-`runtime.log` lists the most-read values too (lines starting `[logic60]`).
-If you find the set that works, please share the `logic60_fixes` line.
+- The logos shown at start-up run fast.
+- Cutscenes, weapon fire and reload, the menus and online games have not been
+  measured. Anything the game counts in frames rather than seconds runs twice
+  as fast.
+- LAN and internet games need every player on the same setting.
 
-Things to watch for at 60 fps, even with fixes: walking, running and turning
-speed; animations and the sound they're timed to; enemy reactions; timers
-and countdowns (mission timers, respawn and reload times); bullet travel,
-physics objects and ragdolls; cutscenes keeping in step with speech and music;
-menus and fades. Anything counted in frames rather than seconds stays twice as
-fast, and LAN games need every player on the same setting.
+If something runs fast, open **60 fps timing fixes (advanced)** in the
+Settings tab, press **Find timing values**, close the menu, play the part that
+is wrong for a minute or two, and open the menu again. Tick a value, see
+whether the speed is right, and untick it if anything else changes. Ticked
+values are saved in `logic60_fixes` in `settings.ini`.
 
 ### LAN play
 
@@ -342,6 +334,20 @@ To try it with two copies on one PC, set `lan_test_instance = 1` in
 `userdata\settings.ini` (under `[network]`). Start the second copy with
 `VampireRain.exe --data userdata2`, with
 `lan_test_instance = 2` in `userdata2\settings.ini`.
+
+### Voice chat
+
+Tick **Voice chat** in the menu (Settings, Online), or set `voice_chat = 1`
+under `[network]` in `settings.ini`. It takes effect from the next online
+game. You then hear the other players through your speakers or headphones and
+they hear your default communications microphone, which is only open during
+online games. Everyone who wants to talk or listen needs it on. Use
+headphones, or your speakers may be picked up by your microphone.
+
+It has been tested with test tones between two copies on one PC, not yet with
+a real microphone. If nobody hears you, `runtime.log` says whether the
+microphone could be opened; Windows' privacy settings must let desktop apps
+use it.
 
 ### Internet play
 
@@ -386,8 +392,9 @@ and put `127.0.0.1:3078` as its address to join. The same settings are in
 
 ## Steam Deck and Linux
 
-There is no native Linux build. The Windows build runs through Proton (Steam's
-Wine), on a Steam Deck or a desktop Linux PC.
+There is no native Linux build (see [PORTING.md](PORTING.md) for what one would
+take). The Windows build runs through Proton (Steam's Wine), on a Steam Deck or
+a desktop Linux PC.
 
 1. Build on a Windows PC as above.
 2. Copy these from the repository folder to the Deck, keeping them side by side

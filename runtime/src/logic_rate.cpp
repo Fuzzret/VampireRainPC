@@ -28,6 +28,47 @@
 
 std::string GuestFunctionNameAt(uintptr_t hostPc); // main.cpp
 
+namespace
+{
+    // The game engine's timing block. sub_82207E18(n) fills it for a frame of
+    // n display refreshes: +8 n, +16 n/60 s, +40 the same times the game
+    // speed (+28), and values derived from those. The game calls it once, at
+    // start-up, with n = 2; everything that asks how long a frame is reads
+    // this block.
+    constexpr uint32_t kTiming = 0x8274C22C, kTimingEnd = 0x8274C260;
+    constexpr uint32_t kRefreshesPerFrame = kTiming + 8;
+    // It also asks for a new display interval, which resets the graphics
+    // device at the next frame. The refresh rate changes here instead
+    // (VblankPeriodUs), so these two are put back.
+    constexpr uint32_t kDeviceDirty = 0x82749708;    // u8
+    constexpr uint32_t kPresentInterval = 0x8274992C;
+}
+
+// Start of each frame, on the game's main thread.
+PPC_FUNC_IMPL(__imp__sub_82207E18);
+PPC_FUNC_IMPL(__imp__sub_82203D08);
+PPC_FUNC(sub_82203D08)
+{
+    uint32_t want = logicrate::Fps() == 60 ? 1 : 2;
+    uint32_t bits = Load32(kRefreshesPerFrame);
+    float now;
+    memcpy(&now, &bits, 4);
+    // Only from one known rate to the other (0 = not set up yet).
+    if (now == float(want == 1 ? 2 : 1))
+    {
+        PPCContext saved = ctx;
+        uint8_t dirty = Load8(kDeviceDirty);
+        uint32_t interval = Load32(kPresentInterval);
+        ctx.r3.u64 = want;
+        __imp__sub_82207E18(ctx, base);
+        Store32(kPresentInterval, interval);
+        Store8(kDeviceDirty, dirty);
+        ctx = saved;
+        LOG("[logic60] the game's time step is now 1/%u s", want == 1 ? 60 : 30);
+    }
+    __imp__sub_82203D08(ctx, base);
+}
+
 namespace logicrate
 {
     namespace
@@ -97,6 +138,8 @@ namespace logicrate
         bool ValidAddress(uint32_t addr, bool f64)
         {
             uint32_t size = f64 ? 8 : 4;
+            if (addr + size > kTiming && addr < kTimingEnd)
+                return false; // the engine's timing block has its own switch (above)
             return !(addr & (size - 1)) && addr >= g_module.imageBase &&
                    uint64_t(addr) + size <= uint64_t(g_module.imageBase) + g_module.imageSize;
         }
@@ -408,7 +451,7 @@ namespace logicrate
                 if (ValidAddress(f.addr, f.f64))
                     g_held.push_back({ f });
                 else
-                    LOG("[logic60] ignoring timing fix at %08X (not in the game's memory)", f.addr);
+                    LOG("[logic60] ignoring timing fix at %08X (not in the game's memory, or already handled)", f.addr);
         }
         if (g_fps == 60)
             LOG("[logic60] game logic at 60 fps (experimental), %zu timing fixes", g_held.size());
@@ -421,6 +464,14 @@ namespace logicrate
         fps = fps == 60 ? 60u : 30u;
         if (g_fps.exchange(fps) != fps)
             LOG("[logic60] game logic set to %u fps", fps);
+    }
+
+    float StepScale()
+    {
+        uint32_t bits = Load32(kRefreshesPerFrame);
+        float n;
+        memcpy(&n, &bits, 4);
+        return n == 1.0f ? 0.5f : 1.0f;
     }
 
     // Two vblanks per game frame.

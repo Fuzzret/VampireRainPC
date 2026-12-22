@@ -14,6 +14,7 @@
 // in the same frame. A controller's right stick keeps working as before.
 #include "kernel.h"
 #include "input.h"
+#include "logic_rate.h"
 #include "settings.h"
 
 #include <algorithm>
@@ -67,5 +68,20 @@ PPC_FUNC(sub_82197C08)
             StoreF32(obj + 700, pitch);
         }
     }
+
+    // The turn speeds (+16 yaw, +24 pitch) and how fast the turn builds up
+    // (+20, +28) are amounts per frame, so each is halved for a 60 fps game.
+    float saved[4];
+    const float step = logicrate::StepScale();
+    const bool scale = params && step != 1.0f;
+    if (scale)
+        for (uint32_t i = 0; i < 4; i++)
+        {
+            saved[i] = LoadF(params + 16 + i * 4);
+            StoreF32(params + 16 + i * 4, saved[i] * step);
+        }
     __imp__sub_82197C08(ctx, base);
+    if (scale)
+        for (uint32_t i = 0; i < 4; i++)
+            StoreF32(params + 16 + i * 4, saved[i]);
 }

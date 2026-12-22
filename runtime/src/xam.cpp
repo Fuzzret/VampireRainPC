@@ -93,7 +93,8 @@ GUEST_IMPORT(XamInputGetState)
         input::MaskMenuChord(g.wButtons);
         if (user == 0)
         {
-            input::Poll(g.wButtons, g.bLeftTrigger, g.bRightTrigger, g.sThumbLX, g.sThumbLY, g.sThumbRX, g.sThumbRY);
+            if (!input::ReadScriptedPad(g.wButtons, g.bLeftTrigger, g.bRightTrigger, g.sThumbLX, g.sThumbLY, g.sThumbRX, g.sThumbRY))
+                input::Poll(g.wButtons, g.bLeftTrigger, g.bRightTrigger, g.sThumbLX, g.sThumbLY, g.sThumbRX, g.sThumbRY);
 #ifndef PPC_CONFIG_NON_VOLATILE_AS_LOCAL
             // The game's polling function keeps its processed input at r31.
             // (Not visible here when the recompiler keeps r31 as a local.)
@@ -593,6 +594,14 @@ GUEST_IMPORT(XamUserReadProfileSettings)
         {
             Store32(s + 0x00, 1);      // source: default
             Store32(s + 0x20, 3);
+        }
+        // Voice chat: not muted (0x1004000C) and through the headset, not the
+        // speakers (0x1004000D), are 0 already; the volume is 0-100, and 0
+        // would silence every other player.
+        if (id == 0x1004000E)          // XPROFILE_OPTION_VOICE_VOLUME
+        {
+            Store32(s + 0x00, 1);
+            Store32(s + 0x20, 100);
         }
     }
     RETURN(CompleteOverlapped(overlapped, ERROR_SUCCESS));

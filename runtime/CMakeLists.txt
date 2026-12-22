@@ -196,6 +196,11 @@ endif()
 
 if(WIN32)
     target_compile_definitions(VampireRain PRIVATE _CRT_SECURE_NO_WARNINGS)
+    if(MINGW)
+        # MinGW's headers declare only what Windows 7 has unless told otherwise
+        # (Visual C++'s declare everything). The display scaling calls are newer.
+        target_compile_definitions(VampireRain PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    endif()
     target_link_libraries(VampireRain PRIVATE xinput9_1_0 user32 gdi32 d3d12 dxgi xaudio2 ole32 oleaut32 ws2_32 winmm windowscodecs synchronization winhttp bcrypt shell32)
 endif()
 

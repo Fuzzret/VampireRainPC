@@ -88,6 +88,7 @@ namespace overlay
         char g_joinBuf[201] = {};
         char g_passwordBuf[65] = {};
         bool g_startInternet = false, g_startUpnp = true;
+        bool g_startVoice = false;
         uint32_t g_startPort = 3078;
         std::string g_startJoin, g_startPassword;
 
@@ -504,9 +505,9 @@ namespace overlay
                 return;
             ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
             ImGui::TextUnformatted(
-                "At 60 fps the game advances its usual step every frame, so most things move twice as fast. "
-                "Ticking the game's own timing values below holds them at their 60 fps value (1/30 s becomes 1/60, "
-                "30 becomes 60) while the game logic is at 60.");
+                "At 60 fps the game's time step and camera turn speed are already adjusted. If something still "
+                "runs too fast, ticking the game's own timing values below holds them at their 60 fps value "
+                "(1/30 s becomes 1/60, 30 becomes 60) while the game logic is at 60.");
             ImGui::TextDisabled(
                 "Find: close the menu and play normally for a minute or two while the game's reads of each value "
                 "are counted. Values read about once per frame (%u or more a second) are the likeliest. Tick one, "
@@ -676,7 +677,7 @@ namespace overlay
                     if (measured > 1.0f)
                         snprintf(text, sizeof(text), "The game is making %.0f frames a second.", measured);
                     else
-                        snprintf(text, sizeof(text), "Smoother, but see the timing fixes below.");
+                        snprintf(text, sizeof(text), "Experimental: some things may still run fast.");
                     Note(text);
                 }
             }
@@ -734,6 +735,9 @@ namespace overlay
             }
             if (st.playerName != g_startName)
                 Note("Used from the next start.");
+            ImGui::Checkbox("Voice chat (uses your microphone in online games)", &st.voiceChat);
+            if (st.voiceChat != g_startVoice)
+                Note("Used from the next online game.");
             DrawInternetSettings();
             DrawUpdates();
 
@@ -1352,6 +1356,7 @@ namespace overlay
         g_startJoin = st.joinAddress;
         g_startPassword = st.internetPassword;
         g_startUpnp = st.upnp;
+        g_startVoice = st.voiceChat;
         // Shown for 10 seconds from the first frame (see Render).
         g_hint = settings::FirstRun() && !st.showLauncher;
         g_ready = true;

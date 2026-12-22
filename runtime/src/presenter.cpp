@@ -48,6 +48,15 @@ namespace gpu
         // (display mode "borderless window").
         DWORD g_windowStyle = WS_OVERLAPPEDWINDOW;
 
+        // Outer size of a window with this client size, on a display with this
+        // DPI (the frame grows with the display's scaling).
+        SIZE OuterSize(LONG clientW, LONG clientH, UINT dpi)
+        {
+            RECT r = { 0, 0, clientW, clientH };
+            AdjustWindowRectExForDpi(&r, g_windowStyle, FALSE, 0, dpi);
+            return { r.right - r.left, r.bottom - r.top };
+        }
+
         // Borderless fullscreen on the window's monitor, or back to a window.
         void SetFullscreen(HWND hwnd, bool on)
         {
@@ -88,9 +97,8 @@ namespace gpu
             MONITORINFO mi = { sizeof(mi) };
             GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
             RECT area = borderless ? mi.rcMonitor : mi.rcWork;
-            RECT r = { 0, 0, LONG(st.windowWidth), LONG(st.windowHeight) };
-            AdjustWindowRect(&r, g_windowStyle, FALSE);
-            int w = r.right - r.left, h = r.bottom - r.top;
+            SIZE outer = OuterSize(LONG(st.windowWidth), LONG(st.windowHeight), GetDpiForWindow(hwnd));
+            int w = outer.cx, h = outer.cy;
             int x = area.left + std::max(0, int(area.right - area.left - w) / 2);
             int y = area.top + std::max(0, int(area.bottom - area.top - h) / 2);
             SetWindowLongPtrW(hwnd, GWL_STYLE, g_windowStyle | WS_VISIBLE);
@@ -215,6 +223,23 @@ namespace gpu
                 EndPaint(hwnd, &ps);
                 return 0;
             }
+            case WM_GETDPISCALEDSIZE:
+            {
+                // Moving to a display with another scaling: keep the picture's
+                // size in pixels; only the frame around it changes.
+                RECT rc;
+                if (g_fullscreen || !GetClientRect(hwnd, &rc))
+                    break;
+                *reinterpret_cast<SIZE*>(lp) = OuterSize(rc.right, rc.bottom, UINT(wp));
+                return TRUE;
+            }
+            case WM_DPICHANGED:
+                if (!g_fullscreen) // fullscreen already covers its monitor
+                {
+                    const RECT& r = *reinterpret_cast<const RECT*>(lp);
+                    SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                return 0;
             case WM_ERASEBKGND:
                 return 1;
             case WM_INPUT:
@@ -303,9 +328,8 @@ namespace gpu
             const auto& st = settings::Get();
             bool borderless = st.displayMode == settings::DisplayMode::BorderlessWindow;
             g_windowStyle = borderless ? WS_POPUP : WS_OVERLAPPEDWINDOW;
-            RECT r = { 0, 0, LONG(st.windowWidth), LONG(st.windowHeight) };
-            AdjustWindowRect(&r, g_windowStyle, FALSE);
-            int w = r.right - r.left, h = r.bottom - r.top;
+            SIZE outer = OuterSize(LONG(st.windowWidth), LONG(st.windowHeight), GetDpiForSystem());
+            int w = outer.cx, h = outer.cy;
             // Centred on the primary monitor (its work area for a framed
             // window; the whole screen for a frameless one, like a game).
             RECT area;

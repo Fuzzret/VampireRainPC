@@ -1313,6 +1313,12 @@ GUEST_IMPORT(XMsgInProcessCall)
             RETURN(0);
         case 0x00058046:
             RETURN(0);
+        case 0x0005800E: // is this player on the user's mute list? (param2: the answer)
+            // A failure here counts as muted, and the game then sends that
+            // player no voice.
+            if (Plausible(ARG32(3)))
+                Store32(ARG32(3), 0);
+            RETURN(0);
         case 0x00058023: // accepted game invite info: there is no invite
             NETLOG("[xmsg]   no accepted game invite");
             RETURN(kFail);
