@@ -69,6 +69,34 @@ PPC_FUNC(sub_82203D08)
     __imp__sub_82203D08(ctx, base);
 }
 
+// Plays a ui\*.csv animation (start-up logos, title, menus) for one frame.
+// Its speed (+112, animation frames per game frame, negative when it plays
+// backwards) is set from the time step when it is created: 1 at 30 fps, 0.5 at
+// 60. One created before the time step changed (the start-up logos, or what
+// is on screen when the rate is switched) still has the other rate's speed.
+PPC_FUNC_IMPL(__imp__sub_821597F8);
+PPC_FUNC(sub_821597F8)
+{
+    static bool switched = false; // never touched while the game stays at 30 fps
+    const float step = logicrate::StepScale();
+    switched |= step != 1.0f;
+    if (switched)
+    {
+        const uint32_t speed = ctx.r3.u32 + 112;
+        uint32_t bits = Load32(speed);
+        float v;
+        memcpy(&v, &bits, 4);
+        const float stale = step == 1.0f ? 0.5f : 1.0f;
+        if (std::fabs(std::fabs(v) - stale) < 1e-4f)
+        {
+            v = std::copysign(step, v);
+            memcpy(&bits, &v, 4);
+            Store32(speed, bits);
+        }
+    }
+    __imp__sub_821597F8(ctx, base);
+}
+
 namespace logicrate
 {
     namespace

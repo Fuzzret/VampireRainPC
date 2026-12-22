@@ -86,19 +86,54 @@ $common = @("-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=$bi
 # ---------------------------------------------------------------------------
 Step "[2/5] Setup program, recompiler and disc tool"
 # ---------------------------------------------------------------------------
-# The tools take UTF-8 file names, so any install folder works.
-$utf8 = Slashes (Join-Path $build "utf8.o")
-Set-Content (Join-Path $build "utf8.rc") ('1 24 "{0}"' -f (Slashes (Join-Path $root "tools\setup\tools.manifest"))) -Encoding ASCII
-Run "$bin/llvm-windres.exe" @((Join-Path $build "utf8.rc"), "-O", "coff", "-o", $utf8) "Making the tools' manifest"
-# (No quotes in CMAKE_EXE_LINKER_FLAGS: a relative path avoids spaces.)
-$static = "-DCMAKE_EXE_LINKER_FLAGS=-static -s ../utf8.o"
+# Each tool says what it is and where it comes from (Properties, Details), and
+# keeps its symbols: antivirus programs distrust small unlabelled, stripped
+# programs, and Defender blocked 0.3.1's XenonRecomp.exe by mistake.
+# The manifest makes the tools take UTF-8 file names, so any folder works.
+function ToolResource($tool, $description, $copyright) {
+    $rc = Join-Path $build "$tool.rc"
+    Set-Content $rc -Encoding ASCII -Value @"
+1 24 "$(Slashes (Join-Path $root "tools\setup\tools.manifest"))"
+1 VERSIONINFO
+FILEVERSION $($Version.Replace(".", ",")),0
+PRODUCTVERSION $($Version.Replace(".", ",")),0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "VampireRainRecomp project"
+      VALUE "FileDescription", "$description"
+      VALUE "FileVersion", "$Version"
+      VALUE "InternalName", "$tool"
+      VALUE "LegalCopyright", "$copyright"
+      VALUE "OriginalFilename", "$tool.exe"
+      VALUE "ProductName", "VampireRainRecomp"
+      VALUE "ProductVersion", "$Version"
+      VALUE "Comments", "Built from https://github.com/Fuzzret/VampireRainPC"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"@
+    Run "$bin/llvm-windres.exe" @($rc, "-O", "coff", "-o", (Join-Path $build "$tool.o")) "Making the details of $tool"
+    # (No quotes in CMAKE_EXE_LINKER_FLAGS: a relative path avoids spaces.)
+    "-DCMAKE_EXE_LINKER_FLAGS=-static ../$tool.o"
+}
+$xrFlags = ToolResource "XenonRecomp" "XenonRecomp - Xbox 360 code recompiler" "MIT license. https://github.com/hedge-dev/XenonRecomp"
+$toolFlags = ToolResource "vr_tool" "VampireRainRecomp disc image and game file tool" "See setup_files/licenses"
 
 $xrSource = Slashes (Join-Path $deps "XenonRecomp")
 Run cmake (@("-S", $xrSource, "-B", "$build\xr", "-DCMAKE_CXX_FLAGS=-include cstdlib", "-DCMAKE_EXE_LINKER_FLAGS=-static") + $common) "Configuring XenonRecomp"
-Run cmake @("$build\xr", $static) "Configuring XenonRecomp"
+Run cmake @("$build\xr", $xrFlags) "Configuring XenonRecomp"
 Run ninja @("-C", "$build\xr", "XenonRecomp") "Building XenonRecomp"
 Run cmake (@("-S", (Join-Path $root "tools\vr_tool"), "-B", "$build\tool", "-DXENONRECOMP_DIR=$xrSource", "-DCMAKE_EXE_LINKER_FLAGS=-static") + $common) "Configuring vr_tool"
-Run cmake @("$build\tool", $static) "Configuring vr_tool"
+Run cmake @("$build\tool", $toolFlags) "Configuring vr_tool"
 Run ninja @("-C", "$build\tool") "Building vr_tool"
 Run cmake (@("-S", (Join-Path $root "tools\setup"), "-B", "$build\setup", "-DVR_VERSION=$Version") + $common) "Configuring the setup program"
 Run ninja @("-C", "$build\setup") "Building the setup program"
@@ -219,6 +254,22 @@ LGPL library, replace its .a file in setup_files\lib and run setup again.
 $blocked = ".xex", ".iso", ".ico", ".dds", ".png", ".ppm", ".log", ".cso", ".vrs", ".vrp", ".wav", ".opb", ".dpb", ".tpb"
 $bad = Get-ChildItem $stage -Recurse -File | Where-Object { $blocked -contains $_.Extension.ToLower() -or $_.Name -like "ppc_recomp*.cpp" -or $_.Name -like "ppc_func_mapping*" -or $_.Name -eq "VampireRain.exe" }
 if ($bad) { throw "Not packing, these files don't belong in the download:`n  " + (($bad | ForEach-Object { $_.FullName }) -join "`n  ") }
+
+# Would Windows Defender stop players? (Only reports: nothing is quarantined.
+# Its answer can change later, so this doesn't replace sending the files to
+# https://www.microsoft.com/wdsi/filesubmission.)
+$defender = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" -ErrorAction SilentlyContinue |
+    Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+if (-not $defender) { $defender = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
+if (Test-Path $defender) {
+    foreach ($exe in @("$stage\VampireRainSetup.exe") + @(Get-ChildItem "$files\tools\*.exe" | ForEach-Object { $_.FullName })) {
+        $report = & $defender -Scan -ScanType 3 -File $exe -DisableRemediation
+        if ($LASTEXITCODE -eq 0) { Write-Host "      Defender: $(Split-Path $exe -Leaf) is fine" }
+        elseif ($report -match "Threat  ") { throw "Not packing: Windows Defender flags $exe`n$(($report -match 'Threat  ') -join "`n")" }
+        else { Write-Warning "Defender couldn't scan $exe (code $LASTEXITCODE)" }
+    }
+}
+else { Write-Warning "Windows Defender wasn't found: the programs weren't scanned." }
 
 $zip = Join-Path $dist "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }

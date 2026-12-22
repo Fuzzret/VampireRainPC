@@ -213,7 +213,7 @@ namespace settings
           << "frame_rate = " << (g_settings.frameRate ? std::to_string(g_settings.frameRate) : std::string("unlimited")) << "\n"
           << "[game speed]\n"
           << "; 30 = original. 60 = experimental: the game runs its logic at 60 fps; some things (such as the\n"
-          << "; start-up logos) still run fast.\n"
+          << "; camera flight at the start of a mission) still run fast.\n"
           << "logic_fps = " << g_settings.logicFps << "\n"
           << "; Game addresses of timing values to hold at their 60 fps value in that mode (the Esc menu's\n"
           << "; \"60 fps timing fixes\" finds and ticks them): 82001234, 82001238:f64 (a double), 8200123C=0.5 (a fixed value)\n"
