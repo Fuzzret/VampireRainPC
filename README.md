@@ -308,13 +308,13 @@ camera's turn speed is halved, so things move at their normal speed. It
 switches at once, so you can flip back and forth to compare.
 
 Checked so far, in the first mission: running, walking and turning, the
-start-up logos, the title screen and menus, the opening cutscenes and pistol
-fire are as fast as at 30 fps.
+start-up logos, the title screen and menus, the opening cutscenes, the camera
+flight over the map, conversations without voices and pistol fire are as fast
+as at 30 fps.
 
 Known to be wrong or not checked:
 
-- The camera flight over the map at the start of a mission runs fast.
-- Later cutscenes, other weapons and online games have not been measured.
+- Later missions and cutscenes, other weapons and online games have not been measured.
   Anything the game counts in frames rather than seconds runs twice as fast.
 - LAN and internet games need every player on the same setting.
 
