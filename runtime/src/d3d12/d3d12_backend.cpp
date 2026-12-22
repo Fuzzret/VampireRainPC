@@ -478,8 +478,9 @@ namespace d3d12
             uint64_t checked = 0;   // epoch of the last CPU comparison
             bool valid = false;
             bool gpu = false;       // last written by the GPU (hash is a sparse sample)
-            uint64_t sparse = 0;    // sparse sample of the CPU contents at the last full check
-            uint64_t checkedSync = 0; // g_syncEpoch of the last full comparison
+            uint64_t samples[4] = {}; // SampleHash of the CPU contents at the last full check
+            uint64_t checkedSync = 0; // g_syncEpoch of the last comparison with force
+            uint64_t changedEpoch = 0; // epoch when the contents last differed
         };
         std::vector<Page> g_pages;
         uint64_t g_epoch = 1, g_stamp = 1;
@@ -529,6 +530,17 @@ namespace d3d12
             return h ^ (h >> 29);
         }
 
+        // One of four samples of a page (4 words each, all 16 in different
+        // cache lines).
+        uint64_t SampleHash(const uint8_t* p, uint32_t set)
+        {
+            const uint64_t* q = reinterpret_cast<const uint64_t*>(p);
+            uint64_t h = 0x9E3779B97F4A7C15ull;
+            for (uint32_t k = set; k < 16; k += 4)
+                h = (h ^ q[k * 32 + (k * 5 & 7)]) * 0xFF51AFD7ED558CCDull;
+            return h ^ (h >> 29);
+        }
+
         // Makes the GPU copy of [addr, addr+size) match guest memory. Pages
         // already compared in this epoch are skipped unless `force`.
         void EnsureRange(uint32_t addr, uint32_t size, bool force)
@@ -537,8 +549,9 @@ namespace d3d12
                 return;
             struct Timer
             {
-                std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-                ~Timer() { g.tHash += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count(); }
+                std::chrono::steady_clock::time_point t0;
+                Timer() { if (g_verbose) t0 = std::chrono::steady_clock::now(); }
+                ~Timer() { if (g_verbose) g.tHash += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count(); }
             } timer;
             addr &= 0x1FFFFFFF;
             uint64_t end = std::min<uint64_t>(uint64_t(addr) + size, kSharedSize);
@@ -560,6 +573,33 @@ namespace d3d12
                 g.list->CopyBufferRegion(g.shared.Get(), uint64_t(runStart) << kPageShift, g.upload[g.frame].Get(), off, bytes);
                 runStart = UINT32_MAX;
             };
+            // Per-frame checks of large ranges (textures) compare one of four
+            // small samples of each page, a different one every frame, or all
+            // four if the page changed in the last 60 frames. If any page
+            // changed, all of them get a full comparison; otherwise each does
+            // about twice a second, and when it's used again after a break
+            // (its memory may hold something else by then). With force
+            // (buffers), every page gets a full comparison.
+            const uint32_t set = uint32_t(g_epoch & 3);
+            const uint32_t fullEvery = logicrate::StepScale() == 1.0f ? 16 : 32;
+            auto sampleOnly = [&](uint32_t p, const Page& pg) {
+                return !force && pg.valid && !pg.gpu && ((p + g_epoch) & (fullEvery - 1)) != 0 && pg.checked + 1 >= g_epoch;
+            };
+            auto sampleDiffers = [&](uint32_t p, const Page& pg) {
+                const uint8_t* cpu = PhysPtr(p << kPageShift);
+                if (pg.changedEpoch + 60 <= g_epoch)
+                    return SampleHash(cpu, set) != pg.samples[set];
+                for (uint32_t i = 0; i < 4; i++)
+                    if (SampleHash(cpu, i) != pg.samples[i])
+                        return true;
+                return false;
+            };
+            bool full = false;
+            for (uint32_t p = first; p <= last && !full && !force; p++)
+            {
+                const Page& pg = g_pages[p];
+                full = pg.checked != g_epoch && sampleOnly(p, pg) && sampleDiffers(p, pg);
+            }
             for (uint32_t p = first; p <= last; p++)
             {
                 Page& pg = g_pages[p];
@@ -568,6 +608,7 @@ namespace d3d12
                     flushRun(p);
                     continue;
                 }
+                const bool quick = !full && sampleOnly(p, pg);
                 pg.checked = g_epoch;
                 if (force)
                     pg.checkedSync = g_syncEpoch;
@@ -581,23 +622,24 @@ namespace d3d12
                         continue;
                     }
                     pg.gpu = false; // the CPU wrote over GPU-written data
+                    pg.valid = false;
+                    full = true;
                 }
-                // Per-frame checks of large ranges (textures) compare a cheap
-                // sample; each page still gets a full hash every 16 frames.
-                uint64_t sp = SparseHash(cpu);
-                if (pg.valid && !force && sp == pg.sparse && ((p + g_epoch) & 15) != 0)
+                if (quick)
                 {
                     flushRun(p);
                     continue;
                 }
                 uint64_t h = HashPage(cpu);
-                pg.sparse = sp;
+                for (uint32_t i = 0; i < 4; i++)
+                    pg.samples[i] = SampleHash(cpu, i);
                 if (pg.valid && h == pg.hash)
                 {
                     flushRun(p);
                     continue;
                 }
                 pg.hash = h;
+                pg.changedEpoch = g_epoch;
                 pg.valid = true;
                 pg.stamp = ++g_stamp;
                 if (runStart == UINT32_MAX)
@@ -1749,6 +1791,7 @@ namespace d3d12
         // the GPU may use it. Only if 2048 different ones were seen does the
         // heap start over (after waiting for the GPU).
         std::unordered_map<uint64_t, uint32_t> g_samplerIndex;
+        uint32_t g_samplerGen = 0; // how often the heap started over
         uint32_t GetSamplerIndex(const D3D12_SAMPLER_DESC& desc)
         {
             uint64_t key = Fnv(&desc, sizeof(desc));
@@ -1759,6 +1802,7 @@ namespace d3d12
             {
                 FlushAndReset(kFlushSamplers);
                 g_samplerIndex.clear();
+                g_samplerGen++;
             }
             uint32_t idx = uint32_t(g_samplerIndex.size());
             auto h = g.samplerHeap->GetCPUDescriptorHandleForHeapStart();
@@ -2647,8 +2691,9 @@ namespace d3d12
             return "no vertex shader";
         struct Timer
         {
-            std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-            ~Timer() { g.tDraw += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count(); }
+            std::chrono::steady_clock::time_point t0;
+            Timer() { if (g_verbose) t0 = std::chrono::steady_clock::now(); }
+            ~Timer() { if (g_verbose) g.tDraw += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count(); }
         } timer;
         reg::VGT_DRAW_INITIATOR init;
         init.value = drawInitiator;
@@ -2803,7 +2848,9 @@ namespace d3d12
         uint32_t texMask = g_vs->xlat.textureFetchMask | ps->xlat.textureFetchMask;
         uint32_t srvs[32];
         std::fill(std::begin(srvs), std::end(srvs), UINT32_MAX);
-        auto tt0 = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point tt0;
+        if (g_verbose)
+            tt0 = std::chrono::steady_clock::now();
         static const D3D12_SAMPLER_DESC kDefaultSampler = SamplerFor(xenos::xe_gpu_texture_fetch_t{});
         D3D12_SAMPLER_DESC samplers[32];
         for (uint32_t i = 0; i < 32; i++)
@@ -2856,13 +2903,31 @@ namespace d3d12
         // Sampler heap index per slot (slots without a texture: the default).
         {
             uint32_t defIdx = GetSamplerIndex(kDefaultSampler);
+            // Most draws use the same sampler in a slot as the one before.
+            struct Last { D3D12_SAMPLER_DESC desc; uint32_t index, gen = UINT32_MAX; };
+            static Last last[32];
             for (uint32_t i = 0; i < 32; i++)
-                sys[75 * 4 + i] = (texMask >> i) & 1u ? GetSamplerIndex(samplers[i]) : defIdx;
+            {
+                uint32_t idx = defIdx;
+                if ((texMask >> i) & 1u)
+                {
+                    Last& l = last[i];
+                    if (l.gen != g_samplerGen || memcmp(&l.desc, &samplers[i], sizeof(l.desc)) != 0)
+                    {
+                        l.index = GetSamplerIndex(samplers[i]);
+                        l.desc = samplers[i];
+                        l.gen = g_samplerGen;
+                    }
+                    idx = l.index;
+                }
+                sys[75 * 4 + i] = idx;
+            }
         }
         uint64_t texKey = Fnv(&texMask, sizeof(texMask));
         for (uint32_t m = texMask; m; m &= m - 1)
             texKey = Fnv(&srvs[__builtin_ctz(m)], 4, texKey);
-        g.tTex += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - tt0).count();
+        if (g_verbose)
+            g.tTex += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - tt0).count();
 
         // --- System constants ---
         auto rf = [&](Register r) { float f; memcpy(&f, &regs[r], 4); return f; };
