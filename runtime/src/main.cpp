@@ -47,6 +47,7 @@
 #endif
 
 void OpenLogFile(const char* path);
+void InitGameFixes();
 void CalibrateTsc();
 void StartTimeStampBundleThread();
 void InitVideo(const std::string& dataDir);
@@ -281,6 +282,7 @@ int main(int argc, char** argv)
 
     vfs::Init(gameDir, dataDir);
     mods::Init(listFiles, recordSounds);
+    InitGameFixes();
     StartTimeStampBundleThread();
 #ifdef _WIN32
     // 1 ms timer resolution: the game's short sleeps and timed waits are
