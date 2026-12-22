@@ -1,0 +1,27 @@
+1 24 "@CMAKE_CURRENT_SOURCE_DIR@/setup.manifest"
+1 VERSIONINFO
+FILEVERSION @VR_VERSION_NUMBERS@
+PRODUCTVERSION @VR_VERSION_NUMBERS@
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "VampireRainRecomp project"
+      VALUE "FileDescription", "VampireRainRecomp setup"
+      VALUE "FileVersion", "@VR_VERSION@"
+      VALUE "InternalName", "VampireRainSetup"
+      VALUE "LegalCopyright", "See setup_files/licenses"
+      VALUE "OriginalFilename", "VampireRainSetup.exe"
+      VALUE "ProductName", "VampireRainRecomp"
+      VALUE "ProductVersion", "@VR_VERSION@"
+      VALUE "Comments", "Built from https://github.com/Fuzzret/VampireRainPC"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

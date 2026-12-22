@@ -307,14 +307,15 @@ game itself run at 60. The game's time step is changed to 1/60 second and the
 camera's turn speed is halved, so things move at their normal speed. It
 switches at once, so you can flip back and forth to compare.
 
-Checked so far: running, walking and turning are as fast as at 30 fps.
+Checked so far, in the first mission: running, walking and turning, the
+start-up logos, the title screen and menus, the opening cutscenes and pistol
+fire are as fast as at 30 fps.
 
 Known to be wrong or not checked:
 
-- The logos shown at start-up run fast.
-- Cutscenes, weapon fire and reload, the menus and online games have not been
-  measured. Anything the game counts in frames rather than seconds runs twice
-  as fast.
+- The camera flight over the map at the start of a mission runs fast.
+- Later cutscenes, other weapons and online games have not been measured.
+  Anything the game counts in frames rather than seconds runs twice as fast.
 - LAN and internet games need every player on the same setting.
 
 If something runs fast, open **60 fps timing fixes (advanced)** in the

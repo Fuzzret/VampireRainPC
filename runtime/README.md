@@ -104,8 +104,8 @@ the one it uses, and says why any before it were passed over.
 ## Not done yet
 
 - **60 fps game logic**: the time step and camera turn speed are handled;
-  start-up logos run fast, and cutscenes, weapons, menus and online games are
-  unmeasured.
+  the camera flight over the map at the start of a mission runs fast, and later
+  cutscenes, most weapons and online games are unmeasured.
 - **Voice chat** is untested with a real microphone.
 - **SEH unwinding** (`RtlUnwind`, `RtlCaptureContext`, `__C_specific_handler`):
   stubs.
