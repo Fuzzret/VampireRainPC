@@ -97,6 +97,78 @@ PPC_FUNC(sub_821597F8)
     __imp__sub_821597F8(ctx, base);
 }
 
+// The event player: shows the next frame of a scripted sequence (such as the
+// camera flight over the map at the start of a mission). It counts game frames,
+// starts and ends the sequence's parts at theirs, and moves the ones running
+// (the list at +288). At 60 fps it runs every other time. In between, a camera
+// on a path is shown halfway to its next point, so that it moves smoothly.
+PPC_FUNC_IMPL(__imp__sub_821BF8F8);
+PPC_FUNC_IMPL(__imp__sub_821C3C68); // moves a camera to point +16 of +12, then adds 1 to +16
+PPC_FUNC_IMPL(__imp__sub_821FFDF8); // the player's controller number
+PPC_FUNC(sub_821BF8F8)
+{
+    static uint32_t player = 0;
+    static bool ran = false; // the last time
+    const uint32_t obj = ctx.r3.u32;
+    const bool started = Load32(Load32(obj + 284) + 56) != 0;
+    bool between = logicrate::StepScale() != 1.0f && ran && obj == player && started && !Load32(obj + 620);
+    player = obj;
+    if (between)
+    {
+        // Start skips the sequence. The press is only there for one frame.
+        PPCContext saved = ctx;
+        __imp__sub_821FFDF8(ctx, base);
+        const uint32_t pad = Load32(0x825CA6BC + ctx.r3.u32 * 4);
+        ctx = saved;
+        between = !(Load32(pad + 16) & 0x10);
+    }
+    ran = !between;
+    if (!between)
+    {
+        __imp__sub_821BF8F8(ctx, base);
+        return;
+    }
+    const uint32_t list = Load32(obj + 288);
+    for (uint32_t at = Load32(list + 4), end = Load32(list + 8); at < end; at += 4)
+    {
+        const uint32_t part = Load32(at);
+        if (!part || Load32(Load32(part) + 8) != 0x821C3C68)
+            continue;
+        const uint32_t total = Load32(part + 12), next = Load32(part + 16);
+        if (next == 0 || next > total)
+            continue;
+        PPCContext saved = ctx;
+        Store32(part + 12, total * 2);
+        Store32(part + 16, next * 2 - 1);
+        ctx.r3.u64 = part;
+        __imp__sub_821C3C68(ctx, base);
+        Store32(part + 12, total);
+        Store32(part + 16, next);
+        ctx = saved;
+    }
+    ctx.r3.u64 = 1; // still playing
+}
+
+// A conversation (r4). A line without a recorded voice (+296) appears letter
+// by letter, one per game frame (+292), while +4 is 3. At 60 fps every other
+// frame doesn't count.
+PPC_FUNC_IMPL(__imp__sub_821BD4D8);
+PPC_FUNC(sub_821BD4D8)
+{
+    static bool counted = false; // by the last call
+    const uint32_t talk = ctx.r4.u32, letters = Load32(talk + 292);
+    const bool silent = Load32(talk + 4) == 3 && Load32(talk + 296) != 1;
+    __imp__sub_821BD4D8(ctx, base);
+    if (!silent || logicrate::StepScale() == 1.0f)
+        counted = false;
+    else
+    {
+        if (counted && Load32(talk + 4) == 3)
+            Store32(talk + 292, letters);
+        counted = !counted;
+    }
+}
+
 namespace logicrate
 {
     namespace
