@@ -60,6 +60,14 @@ namespace input
     // in), for the in-game menu and the launcher. False if there is none.
     bool ReadPad(uint16_t& buttons, uint8_t& lt, uint8_t& rt, int16_t& lx, int16_t& ly, int16_t& rx, int16_t& ry);
 
+    // For automated tests: with the environment variable VR_PAD_FILE set,
+    // player 1's controller is what that file says, whether or not the window
+    // is in front: buttons (hex, XINPUT_GAMEPAD bits), LT, RT (0-255), left
+    // stick X, Y, right stick X, Y. An eighth value of 1 starts the 60 fps
+    // timing value finder; 30 or 60 sets the game logic rate. Returns false
+    // without the variable.
+    bool ReadScriptedPad(uint16_t& buttons, uint8_t& lt, uint8_t& rt, int16_t& lx, int16_t& ly, int16_t& rx, int16_t& ry);
+
     // A controller has no Esc key: pressing Back and Start together opens the
     // in-game menu. Once the game window exists, a watcher posts
     // kMsgPadMenu to it for each press of the pair (window in front only).

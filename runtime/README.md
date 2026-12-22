@@ -36,6 +36,11 @@ log in a console window), `--trace` (every implemented kernel call - very
 large), `--software-gpu`, `--logic-fps 30|60` (game logic rate; 60 is
 experimental, see `src/logic_rate.h`).
 
+For automated tests, two environment variables stand in for hardware:
+`VR_PAD_FILE` names a file that is read as player 1's controller (format in
+`src/input.h`), and `VR_VOICE_TONE` sends a tone of that many Hz instead of the
+microphone.
+
 The log is written to `runtime.log` (the previous run's to `runtime.prev.log`).
 Without `--verbose` it holds startup, settings, warnings and errors only.
 
@@ -59,18 +64,21 @@ Without `--verbose` it holds startup, settings, warnings and errors only.
 | `src/d3d12/` | The Direct3D 12 renderer: draws, EDRAM emulation, textures, in-between frames, shader cache |
 | `src/raster.cpp` | Software renderer (slow; the fallback, and a reference for checking the other) |
 | `src/shader_translator.*` | Xbox 360 shader microcode to HLSL |
-| `src/logic_rate.*` | Experimental 60 fps game logic: vblank rate, timing fixes held at their 60 fps values, and a finder that counts the game's reads of frame-rate values with data breakpoints |
+| `src/logic_rate.*` | Experimental 60 fps game logic: vblank rate, the engine's time step, timing fixes held at their 60 fps values, and a finder that counts the game's reads of frame-rate values with data breakpoints |
 | `src/net.cpp` | The game's network calls (sockets, XNet, QoS, sessions) over LAN, or over the internet tunnel |
 | `src/net_tunnel.*` | Internet play: the game's traffic over one UDP port, virtual addresses, relaying, UPnP |
 | `tools/relay/` | `VampireRainRelay` (passes packets between players) and `tunnel_test` (tests for the tunnel, run with `tunnel_test.sh`) |
+| `src/voice.cpp` | Voice chat: the `XamVoice*` headset functions over WASAPI and XAudio2 |
 | `src/audio.cpp` + `src/xma.cpp` | XAudio driver callback at console rate, XAudio2 output, XMA contexts and decoding |
-| `src/stubs.cpp` | **Generated** logged stubs for the 9 imports not implemented yet |
+| `src/stubs.cpp` | **Generated** logged stubs for the 5 imports not implemented yet |
 | `src/guest_checks.h` | Force-included into generated code: reports indirect calls to unknown functions |
 | `tools/gen_stubs.py` | Regenerates `stubs.cpp` after you implement more functions |
 
 To implement a stubbed import, add `GUEST_IMPORT(Name) { ... RETURN(value); }`
 to any source file (arguments: `ARG32(0)`, `ARG32(1)`, ... — the 9th and later
 come from the stack automatically), then run `python tools/gen_stubs.py`.
+
+Porting to Linux or macOS: see [../PORTING.md](../PORTING.md).
 
 ## Debugging aids built in
 
@@ -95,16 +103,10 @@ the one it uses, and says why any before it were passed over.
 
 ## Not done yet
 
-- **Voice chat**: the four `XamVoice*` functions are stubs, so the game sees no
-  headset. What is known from the recompiled code, for whoever implements it:
-  - `XamVoiceCreate(user, 15, handle*)`, `XamVoiceSubmitPacket(handle,
-    direction, packet*)` with direction 0 = play and 1 = record.
-  - The packet: `+0` status (0x103 while pending), `+4` bytes done, `+8` buffer,
-    `+12` buffer size, `+20` format (1 = 4-bit samples, 0 = 16-bit PCM).
-  - The 4-bit samples look like G.726 ADPCM (encoder step in `sub_824EC360`),
-    first sample in the low half of each byte.
-- **60 fps game logic**: which of the game's timing values have to change isn't
-  known (see the main README).
+- **60 fps game logic**: the time step and camera turn speed are handled;
+  start-up logos run fast, and cutscenes, weapons, menus and online games are
+  unmeasured.
+- **Voice chat** is untested with a real microphone.
 - **SEH unwinding** (`RtlUnwind`, `RtlCaptureContext`, `__C_specific_handler`):
   stubs.
 - **Points and lines in the software renderer** (the Direct3D 12 one draws them,

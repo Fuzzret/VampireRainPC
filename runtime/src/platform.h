@@ -11,6 +11,12 @@ namespace platform
     // A Steam Deck (Steam sets SteamDeck=1 for games it starts there, and
     // Proton passes it through), or a 1280x800 screen under Wine.
     bool SteamDeck();
+    // Tells Windows that the game handles display scaling itself, so sizes are
+    // real pixels and the picture isn't drawn small and stretched. Has to run
+    // before anything creates a window or asks for a screen size.
+    void UseRealPixels();
+    // The primary display's scaling in percent (100, 125, 150, 200...).
+    unsigned DisplayScale();
     // Logs the above once, at startup.
     void LogInfo();
 }

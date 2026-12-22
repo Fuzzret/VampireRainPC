@@ -160,6 +160,7 @@ static void InstallCrashHandler()
 
 int main(int argc, char** argv)
 {
+    platform::UseRealPixels(); // before any window or message box
     std::string gameDir = "Vampire Rain (USA, Europe)";
     std::string xexPath = "work/default_dec.xex";
     std::string dataDir = "userdata";

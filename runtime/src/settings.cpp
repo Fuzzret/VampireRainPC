@@ -69,12 +69,30 @@ namespace settings
         }
     }
 
+    static void ScaleWindowSize(unsigned percent)
+    {
+#ifdef _WIN32
+        uint64_t w = uint64_t(g_settings.windowWidth) * percent / 100, h = uint64_t(g_settings.windowHeight) * percent / 100;
+        RECT work;
+        if (percent <= 100 || !SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0) ||
+            w > uint64_t(work.right - work.left) || h > uint64_t(work.bottom - work.top))
+            return;
+        LOG("[settings] window size %ux%u is now %ux%u real pixels (display scaling %u%%)", g_settings.windowWidth,
+            g_settings.windowHeight, unsigned(w), unsigned(h), percent);
+        g_settings.windowWidth = uint32_t(w);
+        g_settings.windowHeight = uint32_t(h);
+#else
+        (void)percent;
+#endif
+    }
+
     void Load(const std::string& dataDir)
     {
         std::error_code ec;
         std::filesystem::create_directories(dataDir, ec);
         g_path = (std::filesystem::path(dataDir) / "settings.ini").string();
         g_firstRun = !std::filesystem::exists(g_path, ec);
+        bool realPixels = false; // the file's window size is in real pixels
         std::ifstream f(g_path);
         std::string line;
         while (std::getline(f, line))
@@ -86,7 +104,8 @@ namespace settings
             while (!k.empty() && k.back() == ' ') k.pop_back();
             while (!v.empty() && (v.front() == ' ')) v.erase(v.begin());
             uint32_t n = uint32_t(strtoul(v.c_str(), nullptr, 10));
-            if (k == "window_width") g_settings.windowWidth = std::clamp<uint32_t>(n, 640, 16384);
+            if (k == "window_real_pixels") realPixels = n != 0;
+            else if (k == "window_width") g_settings.windowWidth = std::clamp<uint32_t>(n, 640, 16384);
             else if (k == "window_height") g_settings.windowHeight = std::clamp<uint32_t>(n, 360, 16384);
             else if (k == "fullscreen") g_settings.displayMode = n ? DisplayMode::Fullscreen : DisplayMode::Windowed; // older files
             else if (k == "display_mode")
@@ -121,6 +140,7 @@ namespace settings
             else if (k == "internet_port") g_settings.internetPort = (n >= 1024 && n <= 65535) ? n : 3078;
             else if (k == "join_address") g_settings.joinAddress = v.substr(0, 200);
             else if (k == "internet_password") g_settings.internetPassword = v.substr(0, 64);
+            else if (k == "voice_chat") g_settings.voiceChat = n != 0;
             else if (k == "upnp") g_settings.upnp = n != 0;
             else if (k == "check_updates") g_settings.checkUpdates = n != 0;
             else if (k.rfind("bind_", 0) == 0)
@@ -145,6 +165,11 @@ namespace settings
                 g_settings.frameRate = (f == 0 || f == 60 || f == 120 || f == 144) ? f : 30u;
             }
         }
+        // Up to 0.3.0 Windows stretched the window by the display's scaling, so
+        // a size in an older file (or the default) gave a larger window than
+        // the number says. Keep that size on the screen, now without stretching.
+        if (!realPixels)
+            ScaleWindowSize(platform::DisplayScale());
         if (g_firstRun && platform::SteamDeck())
         {
             // Steam Deck (or a 1280x800 screen under Proton): the whole screen,
@@ -176,6 +201,8 @@ namespace settings
           << "[display]\n"
           << "window_width = " << g_settings.windowWidth << "\n"
           << "window_height = " << g_settings.windowHeight << "\n"
+          << "; the size above is in real pixels, whatever the display's scaling (missing in files from 0.3.0 and older)\n"
+          << "window_real_pixels = 1\n"
           << "; windowed, borderless (window without a frame) or fullscreen (borderless, desktop resolution)\n"
           << "display_mode = " << (g_settings.displayMode == DisplayMode::Fullscreen ? "fullscreen" : g_settings.displayMode == DisplayMode::BorderlessWindow ? "borderless" : "windowed") << "\n"
           << "vsync = " << (g_settings.vsync ? 1 : 0) << "\n"
@@ -185,8 +212,8 @@ namespace settings
           << "aspect_ratio = " << kAspectNames[int(g_settings.aspectRatio)] << "\n"
           << "frame_rate = " << (g_settings.frameRate ? std::to_string(g_settings.frameRate) : std::string("unlimited")) << "\n"
           << "[game speed]\n"
-          << "; 30 = original. 60 = experimental: the game runs its logic at 60 fps, and most things move\n"
-          << "; twice as fast unless the right timing values are listed in logic60_fixes.\n"
+          << "; 30 = original. 60 = experimental: the game runs its logic at 60 fps; some things (such as the\n"
+          << "; start-up logos) still run fast.\n"
           << "logic_fps = " << g_settings.logicFps << "\n"
           << "; Game addresses of timing values to hold at their 60 fps value in that mode (the Esc menu's\n"
           << "; \"60 fps timing fixes\" finds and ticks them): 82001234, 82001238:f64 (a double), 8200123C=0.5 (a fixed value)\n"
@@ -217,7 +244,9 @@ namespace settings
           << "join_address = " << g_settings.joinAddress << "\n"
           << "; optional: only players with the same password can connect\n"
           << "internet_password = " << g_settings.internetPassword << "\n"
-          << "upnp = " << (g_settings.upnp ? 1 : 0) << "\n";
+          << "upnp = " << (g_settings.upnp ? 1 : 0) << "\n"
+          << "; 1 = talk to other players in online games, with the PC's default microphone (only open during them)\n"
+          << "voice_chat = " << (g_settings.voiceChat ? 1 : 0) << "\n";
         f << "[updates]\n"
           << "; 1 = ask GitHub for a new version when the game starts (installed copies only; it only downloads if you choose to)\n"
           << "check_updates = " << (g_settings.checkUpdates ? 1 : 0) << "\n";
@@ -280,6 +309,9 @@ namespace settings
         RECT work;
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
         std::vector<std::pair<uint32_t, uint32_t>> out;
+        // The size in use too (it may come from an edited file or an older version).
+        if (g_settings.windowWidth && g_settings.windowHeight)
+            modes.insert({ g_settings.windowWidth, g_settings.windowHeight });
         for (auto& m : modes)
             if (m.first <= uint32_t(work.right - work.left) && m.second <= uint32_t(work.bottom - work.top))
                 out.push_back(m);

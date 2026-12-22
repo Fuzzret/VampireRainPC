@@ -1,5 +1,6 @@
 // Keyboard and mouse -> virtual controller (see input.h).
 #include "input.h"
+#include "logic_rate.h"
 #include "settings.h"
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 
 #ifdef _WIN32
@@ -264,6 +266,39 @@ namespace input
 #else
         return false;
 #endif
+    }
+
+    bool ReadScriptedPad(uint16_t& buttons, uint8_t& lt, uint8_t& rt, int16_t& lx, int16_t& ly, int16_t& rx, int16_t& ry)
+    {
+        static const char* const path = getenv("VR_PAD_FILE");
+        if (!path)
+            return false;
+        static unsigned v[8] = {};
+        static int s[4] = {};
+        if (FILE* f = fopen(path, "r"))
+        {
+            unsigned b = 0, l = 0, r = 0, find = 0;
+            int a[4] = {};
+            // A half-written file keeps the previous state.
+            if (fscanf(f, "%x %u %u %d %d %d %d %u", &b, &l, &r, &a[0], &a[1], &a[2], &a[3], &find) == 8)
+            {
+                if (find != v[7])
+                {
+                    if (find == 1)
+                        logicrate::StartFinder();
+                    else if (find == 30 || find == 60)
+                        logicrate::SetFps(find);
+                }
+                v[0] = b; v[1] = l; v[2] = r; v[7] = find;
+                std::copy(a, a + 4, s);
+            }
+            fclose(f);
+        }
+        buttons = uint16_t(v[0]);
+        lt = uint8_t(v[1]);
+        rt = uint8_t(v[2]);
+        lx = int16_t(s[0]); ly = int16_t(s[1]); rx = int16_t(s[2]); ry = int16_t(s[3]);
+        return true;
     }
 
     void SetVibration(uint32_t player, uint16_t left, uint16_t right)

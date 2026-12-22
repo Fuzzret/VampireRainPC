@@ -5,17 +5,18 @@
 // vblank (video.cpp), so running it at 120 Hz makes the game run its logic
 // at 60 fps without touching its code.
 //
-// Most of the game then moves twice as fast, because it advances a fixed
-// amount of time per frame. That amount is a value in the game's data (for
-// example 1/30 of a second, or 1/60 per vblank). "Timing fixes" are guest
-// addresses of such values: while 60 fps is on, each is held at its 60 fps
-// counterpart (1/30 -> 1/60, 30 -> 60, ...), and put back at 30 fps.
+// Running twice as many frames makes the game twice as fast unless each
+// frame also counts for half the time. The engine keeps its time step in one
+// block that sub_82207E18(n) fills for a frame of n display refreshes, so at
+// 60 fps it is called with n = 1 (logic_rate.cpp). The camera's turn speeds
+// are per-frame amounts of their own, halved in mouselook.cpp.
 //
-// Nobody knows those addresses yet, so there is a finder: it lists every
-// such value in the game's data, then counts how often the game reads each
-// one (hardware data breakpoints, as in camtrace.cpp). A value read about
-// once per frame is a good candidate. The in-game menu shows the list with a
-// tick box per value, so the right ones can be found by trying them.
+// Whatever else counts in frames still runs fast. For finding such values,
+// "timing fixes" are guest addresses in the game's data: while 60 fps is on,
+// each is held at its 60 fps counterpart (1/30 -> 1/60, 30 -> 60, ...), and
+// put back at 30 fps. The finder lists every such value, then counts how
+// often the game reads each one (hardware data breakpoints, as in
+// camtrace.cpp). The in-game menu shows the list with a tick box per value.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -29,6 +30,9 @@ namespace logicrate
     // 30 or 60. Changing it takes effect at the next vblank.
     uint32_t Fps();
     void SetFps(uint32_t fps);
+    // What to multiply the game's per-frame amounts by: 1 normally, 0.5 while
+    // the game's own time step is 1/60 s.
+    float StepScale();
     // Time between emulated vblanks, in microseconds.
     uint32_t VblankPeriodUs();
     // Called by the vblank thread before each interrupt: holds or restores

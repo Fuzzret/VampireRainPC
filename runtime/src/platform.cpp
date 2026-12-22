@@ -46,8 +46,29 @@ namespace platform
 #endif
     }
 
+    void UseRealPixels()
+    {
+#ifdef _WIN32
+        // Version 2 (Windows 10 1703) also scales the window's frame when it
+        // moves to a display with another scaling.
+        if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+#endif
+    }
+
+    unsigned DisplayScale()
+    {
+#ifdef _WIN32
+        return GetDpiForSystem() * 100 / 96;
+#else
+        return 100;
+#endif
+    }
+
     void LogInfo()
     {
+        if (DisplayScale() != 100)
+            LOG("[platform] display scaling %u%%", DisplayScale());
         if (!UnderWine())
             return;
         LOG("[platform] running under Wine %s%s", WineVersion(), SteamDeck() ? " on a Steam Deck" : "");
