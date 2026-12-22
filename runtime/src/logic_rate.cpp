@@ -1,6 +1,7 @@
 // Game logic rate and timing fixes (see logic_rate.h).
 #include "logic_rate.h"
 
+#include "d3d12/d3d12_backend.h"
 #include "kernel.h"
 #include "settings.h"
 #include "thread.h"
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -261,6 +263,56 @@ namespace logicrate
         {
             if (h.latched && ValidAddress(h.fix.addr, h.fix.f64) && Read(h.fix.addr, h.fix.f64) == h.now)
                 Write(h.fix.addr, h.fix.f64, h.orig);
+        }
+
+        // ---- Falling back to 30 ----
+        std::atomic<bool> g_fallback{ false };
+        std::atomic<bool> g_online{ false };
+        std::atomic<float> g_drawWork{ 0.0f };  // us per frame, smoothed
+        struct FallbackState                    // under g_swapMutex
+        {
+            int slow = 0;           // slow seconds in a row
+            double wait = 10;       // seconds at 30 before trying 60 again
+            double since = 0;       // seconds since the last change
+            std::chrono::steady_clock::time_point lastSwap{};
+            bool gap = false;       // no frame for a while in this second (loading)
+        } g_fb;
+
+        void SetFallback(bool on)
+        {
+            g_fallback = on;
+            g_fb.slow = 0;
+            g_fb.since = 0;
+            d3d12::SetFrameRate(settings::Get().frameRate); // blend above the game's rate
+        }
+
+        // Once a second, with the frames made in it.
+        void CheckFallback(double secs, float fps)
+        {
+            g_fb.since += secs;
+            bool gap = std::exchange(g_fb.gap, false);
+            if (g_fps != 60 || !settings::Get().logicFallback || g_online)
+            {
+                if (g_fallback)
+                    SetFallback(false);
+                return;
+            }
+            if (!g_fallback)
+            {
+                g_fb.slow = fps < 54.0f && !gap ? g_fb.slow + 1 : 0;
+                if (g_fb.since > 30)
+                    g_fb.wait = 10; // 60 worked for a while
+                if (g_fb.slow < 2)
+                    return;
+                LOG("[logic60] only %.0f frames a second: game logic at 30 fps for at least %.0f s", fps, g_fb.wait);
+                SetFallback(true);
+            }
+            else if (g_fb.since >= g_fb.wait && fps > 28.0f && !gap && g_drawWork < 13000.0f)
+            {
+                LOG("[logic60] trying 60 fps game logic again (drawing takes %.1f ms)", g_drawWork / 1000.0f);
+                g_fb.wait = std::min(g_fb.wait * 2, 80.0); // longer each time it doesn't last
+                SetFallback(false);
+            }
         }
 
         // ---- Measured game frame rate ----
@@ -557,13 +609,17 @@ namespace logicrate
             LOG("[logic60] game logic at 60 fps (experimental), %zu timing fixes", g_held.size());
     }
 
-    uint32_t Fps() { return g_fps; }
+    uint32_t Fps() { return g_fallback ? 30u : g_fps.load(); }
+    bool SlowedDown() { return g_fallback; }
+    void SetOnline(bool online) { g_online = online; }
+    void NoteDrawWork(double us) { g_drawWork = g_drawWork + (float(us) - g_drawWork) * 0.05f; }
 
     void SetFps(uint32_t fps)
     {
         fps = fps == 60 ? 60u : 30u;
         if (g_fps.exchange(fps) != fps)
             LOG("[logic60] game logic set to %u fps", fps);
+        g_fallback = false;
     }
 
     float StepScale()
@@ -575,12 +631,12 @@ namespace logicrate
     }
 
     // Two vblanks per game frame.
-    uint32_t VblankPeriodUs() { return g_fps == 60 ? 8333u : 16667u; }
+    uint32_t VblankPeriodUs() { return Fps() == 60 ? 8333u : 16667u; }
 
     void OnVblank()
     {
         std::lock_guard lock(g_fixMutex);
-        bool on = g_fps == 60;
+        bool on = Fps() == 60;
         for (Held& h : g_held)
         {
             const Fix& f = h.fix;
@@ -623,12 +679,15 @@ namespace logicrate
         auto now = std::chrono::steady_clock::now();
         std::lock_guard lock(g_swapMutex);
         if (g_windowStart == std::chrono::steady_clock::time_point{})
-            g_windowStart = now;
+            g_windowStart = g_fb.lastSwap = now;
+        g_fb.gap |= now - g_fb.lastSwap > std::chrono::milliseconds(250);
+        g_fb.lastSwap = now;
         double secs = std::chrono::duration<double>(now - g_windowStart).count();
         if (secs >= 1.0)
         {
             g_measured = float(g_swaps.exchange(0) / secs);
             g_windowStart = now;
+            CheckFallback(secs, g_measured);
         }
     }
 

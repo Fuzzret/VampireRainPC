@@ -23,6 +23,7 @@
 // everyone they reach), and broadcasts go to every player the tunnel knows.
 #include "achievements.h"
 #include "kernel.h"
+#include "logic_rate.h"
 #include "memory.h"
 #include "net_tunnel.h"
 #include "objects.h"
@@ -1159,6 +1160,7 @@ namespace
         ss.privateSlots = Load32(buf + 12);
         if (Plausible(info))
             memcpy(ss.info, GuestToHost(info), 60);
+        logicrate::SetOnline(true);
         if (host)
             StartQosServer();
     }
@@ -1224,6 +1226,7 @@ namespace
         {
             std::lock_guard lock(g_sessionMutex);
             g_sessions.erase(Load32(buf));
+            logicrate::SetOnline(!g_sessions.empty());
             NETLOG("[xmsg]   session %08X deleted", Load32(buf));
             return 0;
         }

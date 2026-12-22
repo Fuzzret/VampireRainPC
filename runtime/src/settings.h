@@ -35,6 +35,7 @@ namespace settings
         // "82001234, 82001238:f64, 8200123C=0.5".
         uint32_t logicFps = 30;
         std::string logic60Fixes;
+        bool logicFallback = true;  // 30 while the PC is too slow for 60
         // Show the launcher (settings window) before the game starts. Off by
         // default when the game has its in-game menu (Esc), which has the
         // same settings.
