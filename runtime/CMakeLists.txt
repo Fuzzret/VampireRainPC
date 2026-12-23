@@ -231,6 +231,8 @@ if(WIN32 AND NOT VR_SETUP_LIBS)
     # A normal Windows program: no console window (start with --console to
     # get one), still entering at main().
     set_target_properties(VampireRain PROPERTIES WIN32_EXECUTABLE ON)
+    # UTF-8 file names, so any folder works (merged into the program's manifest).
+    target_sources(VampireRain PRIVATE utf8.manifest)
     target_link_options(VampireRain PRIVATE /ENTRY:mainCRTStartup)
     # Put the game (and the shader compiler DLLs) next to the game files, so
     # it starts with a double-click on VampireRain.exe in the project folder.
