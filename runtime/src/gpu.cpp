@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 #include <vector>
 
 using namespace xe::gpu;
@@ -522,6 +523,20 @@ namespace gpu
         }
         if (sizeDwords == 0 || sizeDwords > 0x10000 || type > 1)
             return;
+        // The game loads the same few hundred shaders over and over: compare
+        // with what was at this address the last time before hashing it again.
+        struct Known { std::vector<uint8_t> bytes; uint64_t key = 0; };
+        static std::unordered_map<uint64_t, Known> known;
+        const uint8_t* guest = g_base + guestAddr;
+        if (known.size() > 4096)
+            known.clear();
+        Known& k = known[uint64_t(type) << 32 | guestAddr];
+        if (k.bytes.size() == sizeDwords * 4 && memcmp(k.bytes.data(), guest, k.bytes.size()) == 0)
+        {
+            d3d12::LoadShader(type, {}, k.key); // loaded before, so the code isn't needed
+            return;
+        }
+        k.bytes.assign(guest, guest + sizeDwords * 4);
         std::vector<uint32_t> code(sizeDwords);
         for (uint32_t i = 0; i < sizeDwords; i++)
             code[i] = Load32(guestAddr + i * 4);
@@ -530,6 +545,7 @@ namespace gpu
             for (int b = 0; b < 4; b++)
                 key = (key ^ ((w >> (8 * b)) & 0xFF)) * 1099511628211ull;
         key ^= uint64_t(type) << 62;
+        k.key = key;
         d3d12::LoadShader(type, code, key);
     }
 
