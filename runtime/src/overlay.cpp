@@ -7,6 +7,7 @@
 #include "input.h"
 #include "kernel.h"
 #include "net_tunnel.h"
+#include "report.h"
 #include "settings.h"
 #include "updater.h"
 #include "logic_rate.h"
@@ -745,6 +746,21 @@ namespace overlay
                 Note("Used from the next online game.");
             DrawInternetSettings();
             DrawUpdates();
+
+            ImGui::SeparatorText("Problems");
+            static std::string reportZip;
+            static bool reportFailed = false;
+            if (ImGui::Button("Save a problem report"))
+            {
+                reportZip = report::Save();
+                reportFailed = reportZip.empty();
+            }
+            if (!reportZip.empty())
+                ImGui::TextWrapped("Saved %s in the game's folder. Attach it to your bug report.", reportZip.c_str());
+            else if (reportFailed)
+                ImGui::TextWrapped("Couldn't write the report. Send runtime.log from the game's folder instead.");
+            else
+                ImGui::TextDisabled("Logs and settings in a zip, without your name or internet addresses. Nothing is sent.");
 
             ImGui::SeparatorText("Startup");
             ImGui::Checkbox("Open the settings window before the game starts", &st.showLauncher);

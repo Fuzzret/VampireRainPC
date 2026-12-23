@@ -112,6 +112,8 @@ constexpr uint32_t ERROR_EMPTY = 4306;
 // ---------------------------------------------------------------------------
 extern bool g_trace;   // --trace: log every implemented kernel call
 void Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+// Where this run's log is written (empty before it is opened).
+const std::string& LogFilePath();
 #define LOG(...) ::Log(__VA_ARGS__)
 // --verbose: also log routine detail (per-frame statistics, network packets,
 // system messages, threads...). Without it the log keeps startup, settings,

@@ -684,7 +684,8 @@ GUEST_IMPORT(NetDll_XNetQosLookup)
                 {
                     uint16_t len;
                     memcpy(&len, reply->data() + 9, 2);
-                    len = std::min<uint16_t>(len, uint16_t(reply->size() - 11));
+                    // (the other PC says how long it is: keep to this target's 1400 bytes)
+                    len = uint16_t(std::min<size_t>({ len, reply->size() - 11, 1400 }));
                     uint32_t dataAddr = q + size + i * 1400;
                     memcpy(GuestToHost(dataAddr), reply->data() + 11, len);
                     auto rtt = uint16_t(std::min<uint32_t>(replies[0].milliseconds, 65535));
@@ -745,7 +746,7 @@ GUEST_IMPORT(NetDll_XNetQosLookup)
                     auto rtt = uint16_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
                     uint16_t len;
                     memcpy(&len, reply + 9, 2);
-                    len = std::min<uint16_t>(len, uint16_t(r - 11));
+                    len = uint16_t(std::min<size_t>({ len, size_t(r - 11), 1400 }));
                     uint32_t dataAddr = q + size + i * 1400;
                     memcpy(GuestToHost(dataAddr), reply + 11, len);
                     Store16(info + 4, 1);       // probes received

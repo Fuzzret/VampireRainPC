@@ -95,6 +95,8 @@ namespace settings
     void Save();
     // True when there was no settings file yet (first start).
     bool FirstRun();
+    // Where settings.ini is.
+    const std::string& FilePath();
     // Window sizes offered in the menus: common sizes and the monitor's
     // modes that fit on the desktop. (Windows only; elsewhere 1280x720.)
     std::vector<std::pair<uint32_t, uint32_t>> WindowSizes();

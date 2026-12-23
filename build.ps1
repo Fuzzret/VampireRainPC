@@ -313,6 +313,19 @@ if ($upToDate -and -not $Force) {
     Set-Content -Path $stamp -Value $inputsText
 }
 
+# Hooks named in the config must have reached the generated code: a list that
+# ends up under a [section] is ignored without any message.
+$hookNames = @(Get-Content (Join-Path $WorkDir "vampirerain.toml") | Where-Object { $_ -notmatch '^\s*#' } |
+    ForEach-Object { [regex]::Matches($_, '\bname\s*=\s*"(\w+)"') } | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+if ($hookNames) {
+    $generated = Get-ChildItem (Join-Path $RecompDir "ppc_recomp.*.cpp")
+    $missing = @($hookNames | Where-Object { -not ($generated | Select-String -SimpleMatch "$_(" -List) })
+    if ($missing) {
+        Remove-Item $stamp -ErrorAction SilentlyContinue
+        Fail "These hooks from config\vampirerain.toml are not in the generated code: $($missing -join ', '). Is the midasm_hook list above the first [section]?"
+    }
+}
+
 # ---------------------------------------------------------------------------
 # 8. Runtime
 # ---------------------------------------------------------------------------

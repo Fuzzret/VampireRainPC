@@ -293,8 +293,12 @@ namespace d3d12
             if (SUCCEEDED(hr))
                 return true;
             LOG("[d3d12] %s failed: 0x%08lX", what, (unsigned long)hr);
-            if (hr == DXGI_ERROR_DEVICE_REMOVED && g.device)
-                LOG("[d3d12] device removed reason 0x%08lX", (unsigned long)g.device->GetDeviceRemovedReason());
+            // A driver restart or update takes the device away for good. Say so
+            // and close: otherwise the picture freezes with no explanation.
+            if (g.device)
+                if (HRESULT reason = g.device->GetDeviceRemovedReason(); FAILED(reason))
+                    FatalExit("The graphics device was lost (0x%08lX), usually because the graphics driver "
+                              "restarted or was updated. Start the game again.", (unsigned long)reason);
             return false;
         }
 
@@ -734,7 +738,12 @@ namespace d3d12
                 if (in)
                 {
                     std::vector<char> bytes((std::istreambuf_iterator<char>(in)), {});
-                    if (!bytes.empty())
+                    // A whole compiled shader ("DXBC", its size at byte 24);
+                    // anything else is compiled again.
+                    uint32_t size = 0;
+                    if (bytes.size() >= 32 && memcmp(bytes.data(), "DXBC", 4) == 0)
+                        memcpy(&size, bytes.data() + 24, 4);
+                    if (size && size == bytes.size())
                         return MakeBlob(bytes.data(), bytes.size());
                 }
             }
@@ -787,8 +796,18 @@ namespace d3d12
             }
             double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             LOG("[d3d12] compiled %s %s in %.0f ms", target.c_str(), entry, ms);
-            std::ofstream out(path, std::ios::binary);
-            out.write(static_cast<const char*>(code->GetBufferPointer()), std::streamsize(code->GetBufferSize()));
+            // Written under another name first, so closing the game now can't
+            // leave half a file behind.
+            const std::filesystem::path temp = std::filesystem::path(path).concat(L".tmp");
+            std::error_code ec;
+            {
+                std::ofstream out(temp, std::ios::binary);
+                out.write(static_cast<const char*>(code->GetBufferPointer()), std::streamsize(code->GetBufferSize()));
+                out.close();
+                if (out)
+                    std::filesystem::rename(temp, path, ec);
+            }
+            std::filesystem::remove(temp, ec);
             return code;
         }
 
@@ -932,6 +951,29 @@ namespace d3d12
             out.write(reinterpret_cast<const char*>(&key), 8);
             out.write(reinterpret_cast<const char*>(&n), 4);
             out.write(reinterpret_cast<const char*>(ucode.data()), std::streamsize(n) * 4);
+        }
+
+        // The key gpu.cpp gives a shader: its words hashed, with its type.
+        uint64_t ShaderKey(uint32_t type, const std::vector<uint32_t>& code)
+        {
+            uint64_t key = 1469598103934665603ull;
+            for (uint32_t w : code)
+                for (int b = 0; b < 4; b++)
+                    key = (key ^ ((w >> (8 * b)) & 0xFF)) * 1099511628211ull;
+            return key ^ (uint64_t(type) << 62);
+        }
+
+        // Cuts a damaged end off a list file: records added after it would
+        // never be read.
+        void TrimManifest(const std::filesystem::path& path, std::streamoff good)
+        {
+            std::error_code ec;
+            uintmax_t size = std::filesystem::file_size(path, ec);
+            if (!ec && size > uintmax_t(good))
+            {
+                LOG("[d3d12] %s: dropping %ju damaged bytes", path.filename().string().c_str(), size - uintmax_t(good));
+                std::filesystem::resize_file(path, uintmax_t(good), ec);
+            }
         }
 
         void RecordPipeline(const PipelineKey& key)
@@ -2268,7 +2310,8 @@ namespace d3d12
             std::vector<std::vector<uint32_t>> codes;
             {
                 std::ifstream in(ShaderManifestPath(), std::ios::binary);
-                for (;;)
+                std::streamoff good = 0; // where the last whole record ends
+                for (;; good = in.tellg())
                 {
                     uint32_t type = 0, n = 0;
                     uint64_t key = 0;
@@ -2276,7 +2319,7 @@ namespace d3d12
                         !in.read(reinterpret_cast<char*>(&n), 4) || type > 1 || n == 0 || n > (1u << 20))
                         break;
                     std::vector<uint32_t> code(n);
-                    if (!in.read(reinterpret_cast<char*>(code.data()), std::streamsize(n) * 4))
+                    if (!in.read(reinterpret_cast<char*>(code.data()), std::streamsize(n) * 4) || key != ShaderKey(type, code))
                         break;
                     if (!g_manifestShaders.insert(key).second)
                         continue;
@@ -2288,14 +2331,22 @@ namespace d3d12
                     list.push_back(slot.get());
                     codes.push_back(std::move(code));
                 }
+                in.close();
+                TrimManifest(ShaderManifestPath(), good);
             }
             std::vector<PipelineKey> keys;
             {
                 std::ifstream in(PipelineManifestPath(), std::ios::binary);
                 PipelineKey k;
+                std::streamoff good = 0;
                 while (in.read(reinterpret_cast<char*>(&k), sizeof(k)))
+                {
+                    good += std::streamoff(sizeof(k));
                     if (g_manifestPipelines.insert(Fnv(&k, sizeof(k))).second)
                         keys.push_back(k);
+                }
+                in.close();
+                TrimManifest(PipelineManifestPath(), good);
             }
             if (list.empty())
                 return;
@@ -2636,8 +2687,22 @@ namespace d3d12
         g.device->CreateShaderResourceView(nullptr, &nullSrv, CpuView(g_nullCubeSrv));
 
         LOG("[d3d12] compiling built-in shaders (slow on the first run only)...");
-        if (!CreateRootSignatures() || !CreateFixedPipelines())
+        if (!CreateRootSignatures())
             return false;
+        if (!CreateFixedPipelines())
+        {
+            // A damaged cached shader would otherwise fail on every start.
+            LOG("[d3d12] clearing the shader cache and trying again");
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it(g.cacheDir, ec), end; !ec && it != end; it.increment(ec))
+                if (it->path().extension() == ".cso")
+                {
+                    std::error_code removeError;
+                    std::filesystem::remove(it->path(), removeError);
+                }
+            if (!CreateFixedPipelines())
+                return false;
+        }
 
         SetHeaps();
         ScanModTextures();

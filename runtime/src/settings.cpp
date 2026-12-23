@@ -135,7 +135,16 @@ namespace settings
             else if (k == "direct_camera") g_settings.directCamera = n != 0;
             else if (k == "lan_test_instance") g_settings.lanTestInstance = std::min<uint32_t>(n, 4);
             else if (k == "live_sign_in") g_settings.liveSignIn = n != 0;
-            else if (k == "player_name" && !v.empty()) g_settings.playerName = v.substr(0, 15);
+            else if (k == "player_name")
+            {
+                // The same rule as the menus: a gamertag is plain characters.
+                std::string n;
+                for (char c : v)
+                    if (c >= 32 && c < 127 && n.size() < 15)
+                        n += c;
+                if (!n.empty())
+                    g_settings.playerName = n;
+            }
             else if (k == "internet_play") g_settings.internetPlay = n != 0;
             else if (k == "internet_port") g_settings.internetPort = (n >= 1024 && n <= 65535) ? n : 3078;
             else if (k == "join_address") g_settings.joinAddress = v.substr(0, 200);
@@ -193,11 +202,16 @@ namespace settings
             g_settings.renderScale, g_settings.antiAliasing ? "FXAA" : "off", fpsText, g_settings.logicFps);
     }
 
+    const std::string& FilePath() { return g_path; }
+
     void Save()
     {
         if (g_path.empty())
             return;
-        std::ofstream f(g_path);
+        // Written under another name and then renamed, so a game closed or
+        // crashed while saving keeps the old settings instead of half a file.
+        const std::filesystem::path temp = g_path + ".tmp";
+        std::ofstream f(temp);
         f << "; Vampire Rain PC settings (also editable in the launcher)\n"
           << "[display]\n"
           << "window_width = " << g_settings.windowWidth << "\n"
@@ -260,6 +274,13 @@ namespace settings
 #else
           << "show_launcher = " << (g_settings.showLauncher ? 1 : 0) << "\n";
 #endif
+        f.close();
+        std::error_code ec;
+        if (f)
+            std::filesystem::rename(temp, g_path, ec);
+        if (!f || ec)
+            LOG("[settings] could not save %s", g_path.c_str());
+        std::filesystem::remove(temp, ec);
     }
 
 #ifdef _WIN32

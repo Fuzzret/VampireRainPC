@@ -153,6 +153,15 @@ of them are prepared at startup ("Preparing shaders"), so after that first
 encounter they never pop in - including after an update or a graphics driver
 change, which makes the startup take longer once.
 
+Whenever your saves have changed, the game copies them at its next start to
+`userdata\save_backups\<date-time>\` and keeps the newest ten. To go back to
+one, close the game and copy what's in that folder over `userdata\content\`.
+
+To report a problem, choose **Save a problem report** in the menu (Esc,
+Settings, Problems). It puts the logs and settings in a zip in the game's
+folder, with your Windows user folder, player name, internet password and
+addresses blanked out. Nothing is sent: attach the zip to your report.
+
 ### Default controls
 
 | Action | Keys |

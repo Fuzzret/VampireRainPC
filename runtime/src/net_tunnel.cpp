@@ -72,6 +72,7 @@ namespace tunnel
         constexpr size_t kHeader = 28;
         constexpr size_t kMaxPayload = 1400;   // the game's packets are smaller
         constexpr size_t kQueueLimit = 512;    // packets waiting on one game port
+        constexpr size_t kMaxSenders = 256;    // addresses and players remembered
         constexpr auto kKeepAlive = 3s;        // hello to everyone this often
         constexpr auto kForget = 60s;          // silence after which a player is gone
 
@@ -144,6 +145,7 @@ namespace tunnel
         RequestHandler g_handler;
         std::string g_error, g_publicAddress, g_upnp;
         bool g_warnedPassword = false;
+        int g_playersLogged = 0;          // arrivals written to the log
 
         void Log(const char* fmt, ...)
         {
@@ -244,6 +246,21 @@ namespace tunnel
                 if (g_hubResolved[i])
                     out.push_back(g_hubs[i]);
             return out;
+        }
+
+        // Anyone can send packets with made-up senders, so only so many are
+        // remembered: the one quiet for longest makes room. Real players
+        // send every few seconds. Lock held.
+        template <class Map, class Seen>
+        void MakeRoom(Map& map, const typename Map::key_type& adding, Seen seen)
+        {
+            if (map.size() < kMaxSenders || map.count(adding))
+                return;
+            auto oldest = map.begin();
+            for (auto it = map.begin(); it != map.end(); ++it)
+                if (seen(it->second) < seen(oldest->second))
+                    oldest = it;
+            map.erase(oldest);
         }
 
         // True the first time a broadcast packet is seen (it can arrive by two paths).
@@ -359,15 +376,17 @@ namespace tunnel
                 return;
             }
             auto now = Clock::now();
+            MakeRoom(g_links, at.Key(), [](const auto& l) { return l.second; });
             g_links[at.Key()] = { at, now };
             if (from)
             {
+                MakeRoom(g_peers, from, [](const Peer& p) { return p.seen; });
                 auto [it, added] = g_peers.try_emplace(from);
                 Peer& peer = it->second;
                 // Keep a direct path over a relayed one while it's in use.
                 if (added || !forwarded || !peer.direct || now - peer.seen > 10s)
                 {
-                    if (added)
+                    if (added && g_playersLogged++ < 200)
                         Log("[internet] player %s is at %s%s", VirtualStr(from).c_str(), at.Str().c_str(), forwarded ? " (relayed)" : "");
                     peer.at = at;
                     peer.direct = !forwarded;
