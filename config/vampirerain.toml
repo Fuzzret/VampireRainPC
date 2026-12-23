@@ -1,6 +1,134 @@
 # XenonRecomp config for Vampire Rain
 # Paths are relative to this file (place it in work\ - the setup script does this).
 
+# Timers that count frames, for 60 fps: runtime/src/frame_counts.cpp explains
+# what each function does. Addresses are of the instruction that adds, takes
+# away or compares. This list has to stay above [main]: XenonRecomp ignores it
+# without a word inside a section.
+midasm_hook = [
+    # Characters: delays before they react, turn, shoot or give up, and noticing that they are stuck
+    { name = "FrameCountUp", address = 0x8212AEBC, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8212CAC8, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8212DB80, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8212DBD8, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8212DBF4, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8212DC10, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82130208, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82130834, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82130EAC, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82130EE0, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x821330B4, registers = ["r10"] },
+    { name = "FrameCountUp", address = 0x821330B8, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82135F1C, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x821358D0, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x821353C8, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8216DE2C, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8219872C, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x8219F58C, registers = ["r10"] },
+    { name = "FrameCountDown", address = 0x821F6274, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x821F63F8, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x821F7530, registers = ["r11"] },
+    # ... the limit for "hasn't moved since the last frame"
+    { name = "FrameDistanceSquared", address = 0x821330A4, registers = ["f0"] },
+    # ... following a recorded path, one point per frame
+    { name = "FrameCountUp", address = 0x821430DC, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x82169914, registers = ["r11"] },
+    # Later enemies: delays, sounds, and the length of their moves
+    { name = "FrameCountDown", address = 0x82242D38, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82242FD4, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82243080, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8224616C, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82247BBC, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82247C38, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82247C6C, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82249B88, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8224DB1C, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8224DBC4, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8224DCA0, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8224E7C4, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82253A50, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x822579FC, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82257B68, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82257CCC, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x8225B2D8, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8225B5EC, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8225B630, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8225B668, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8225CBB4, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82261660, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82263134, registers = ["r11"] },
+    { name = "FrameStepUp", address = 0x82257574, registers = ["f12", "f0"] },
+    # ... animations that advance one picture per frame, and the count that goes with them
+    { name = "FrameStepUp", address = 0x82248974, registers = ["f13", "f0"] },
+    { name = "FrameCountUp", address = 0x82248984, registers = ["r11"] },
+    { name = "FrameStepUp", address = 0x82249DC4, registers = ["f13", "f0"] },
+    { name = "FrameCountUp", address = 0x82249DD0, registers = ["r11"] },
+    { name = "FrameStepUp", address = 0x8224B8C4, registers = ["f13", "f0"] },
+    { name = "FrameCountUp", address = 0x8224B8D0, registers = ["r11"] },
+    # Boss and large enemies: frames since the start of a move
+    { name = "FrameCountUp", address = 0x8214EC84, registers = ["r10"] },
+    { name = "FrameCountUp", address = 0x8214EC88, registers = ["r11"] },
+    # ... where something happens at one exact count
+    { name = "FrameCountSeen", address = 0x8214D6E8, registers = ["r11"] },
+    { name = "FrameCountSeen", address = 0x8214D7A4, registers = ["r11"] },
+    { name = "FrameCountSeen", address = 0x8214D8AC, registers = ["r11"] },
+    { name = "FrameCountSeen", address = 0x8214DD14, registers = ["r11"] },
+    { name = "FrameCountSeen", address = 0x8214E62C, registers = ["r11"] },
+    { name = "FrameCountSeen", address = 0x8214E648, registers = ["r11"] },
+    { name = "FrameCountSeen", address = 0x8214E664, registers = ["r11"] },
+    { name = "FrameCountSeen", address = 0x8214E768, registers = ["r11"] },
+    { name = "FrameCountSeen", address = 0x82168C14, registers = ["r11"] },
+    { name = "FrameCountSeen", address = 0x82168F3C, registers = ["r11"] },
+    { name = "FrameCountSeen", address = 0x8228DE80, registers = ["r11"] },
+    { name = "FrameCountSeen", address = 0x8228DFD0, registers = ["r11"] },
+    # ... falling and climbing
+    { name = "FrameStepUp", address = 0x82168CCC, registers = ["f13", "f0"] },
+    { name = "FrameStep", address = 0x8228D8E0, registers = ["f13"] },
+    { name = "FrameStepUp", address = 0x8228D8E8, registers = ["f12", "f0"] },
+    # ... giving up after 300 frames
+    { name = "FrameCountUp", address = 0x8228D648, registers = ["r11"] },
+    # Sounds and music
+    { name = "FrameCountDown", address = 0x821E4930, registers = ["r10"] },
+    { name = "FrameCountDown", address = 0x821E490C, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82161378, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82178C04, registers = ["r11"] },
+    # Messages, subtitles and scripted waits
+    { name = "FrameCountUp", address = 0x821B4CD8, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x821CAF30, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x82236FBC, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x822221D4, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x8222221C, registers = ["r10"] },
+    # Rain, lightning and falling effects
+    { name = "FrameStepUp", address = 0x8221A9C8, registers = ["f0", "f12"] },
+    { name = "FrameStepUp", address = 0x8221A9E8, registers = ["f13", "f12"] },
+    { name = "FrameCountUp", address = 0x8221CE10, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x8221CE60, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x8221CE84, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x8221CEA8, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x8221CECC, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x8221CEF0, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x8221CF38, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x8221CF5C, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x8221CF80, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x8221CFA4, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x821C7B74, registers = ["r11"] },
+    { name = "FrameStepDown", address = 0x821C7BB0, registers = ["f13", "f0"] },
+    { name = "FrameStepUp", address = 0x821C7BD8, registers = ["f13", "f0"] },
+    { name = "FrameStepUp", address = 0x821C7BE8, registers = ["f13", "f0"] },
+    { name = "FrameStepUp", address = 0x821C7BF8, registers = ["f13", "f0"] },
+    # HUD: scrolling, blinking and fading
+    { name = "FrameCountUp", address = 0x82237D44, registers = ["r11"] },
+    { name = "FrameStepDown", address = 0x82238934, registers = ["f13", "f0"] },
+    { name = "FrameStepDown", address = 0x82238964, registers = ["f11", "f0"] },
+    { name = "FrameCountUp", address = 0x82238A7C, registers = ["r11"] },
+    { name = "FrameStepDown", address = 0x82238AA4, registers = ["f13", "f0"] },
+    { name = "FrameCountUp", address = 0x82238ABC, registers = ["r11"] },
+    { name = "FrameStepUp", address = 0x82238DEC, registers = ["f13", "f12"] },
+    { name = "FrameStepDown", address = 0x82238E0C, registers = ["f13", "f12"] },
+    # Vibration
+    { name = "FrameStepDown", address = 0x82181388, registers = ["f0", "f30"] },
+]
+
 [main]
 file_path = "default_dec.xex"
 out_directory_path = "../recomp_out"
@@ -77,6 +205,3 @@ functions = [
     { address = 0x824FACA0, size = 0x2A8 },
     { address = 0x82501A48, size = 0x268 },
 ]
-
-# Hand-written replacements for instructions that need runtime hooks:
-# midasm_hook = [ ... ]
