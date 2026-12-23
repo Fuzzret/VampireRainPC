@@ -24,6 +24,7 @@ namespace
 {
     std::mutex g_logMutex;
     FILE* g_logFile = nullptr;
+    std::string g_logPath;
     const auto g_start = std::chrono::steady_clock::now();
     uint64_t g_tscFrequency = 0;
 }
@@ -37,7 +38,10 @@ void OpenLogFile(const char* path)
     remove(prev.c_str());
     rename(path, prev.c_str());
     g_logFile = fopen(path, "w");
+    g_logPath = path;
 }
+
+const std::string& LogFilePath() { return g_logPath; }
 
 namespace
 {

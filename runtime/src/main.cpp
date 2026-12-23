@@ -20,6 +20,7 @@
 #include "objects.h"
 #include "thread.h"
 #include "xma.h"
+#include "save_backup.h"
 #include "settings.h"
 #include "updater.h"
 #include "platform.h"
@@ -124,7 +125,8 @@ static LONG WINAPI CrashHandler(EXCEPTION_POINTERS* info)
     else
         LOG("CRASH: exception %08lX at %p", rec->ExceptionCode, rec->ExceptionAddress);
     fflush(stdout);
-    MessageBoxA(nullptr, "Vampire Rain has crashed.\n\nDetails are in runtime.log in the game folder.", "Vampire Rain", MB_ICONERROR);
+    MessageBoxA(nullptr, "Vampire Rain has crashed.\n\nTo report it, start the game again, press Esc and choose\n"
+               "Settings, Problems, Save a problem report. (The details are\nalso in runtime.log in the game folder.)", "Vampire Rain", MB_ICONERROR);
     std::_Exit(3);
 }
 #else
@@ -281,6 +283,7 @@ int main(int argc, char** argv)
     xma::Init();
 
     vfs::Init(gameDir, dataDir);
+    saves::BackUp(vfs::DataDir());
     mods::Init(listFiles, recordSounds);
     InitGameFixes();
     StartTimeStampBundleThread();
