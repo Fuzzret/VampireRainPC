@@ -483,7 +483,16 @@ namespace
         if (!haveGame)
         {
             fs::remove(game, ec); // an empty folder, if any
-            fs::rename(temp / L"game", game, ec);
+            // Antivirus programs look through new files, and one still open
+            // keeps its folder from moving: wait for that a little.
+            for (int attempt = 0;; attempt++)
+            {
+                fs::rename(temp / L"game", game, ec);
+                if (!ec || attempt == 40)
+                    break;
+                CheckCancel();
+                Sleep(500);
+            }
             if (ec)
                 throw SetupError{ L"Can't create " + game.wstring() + L"\n" + Wide(ec.message()) };
         }
@@ -565,7 +574,11 @@ namespace
             fs::remove(work / L"default_mod.xex", ec);
         for (const wchar_t* name : { L"dxcompiler.dll", L"dxil.dll" })
             Copy(files / L"dxc" / name, dir / name);
-        Copy(files / L"tools" / L"VampireRainRelay.exe", dir / L"VampireRainRelay.exe");
+        // The relay may be running (hosting for friends), and Windows can't
+        // replace a running program: keep the old one rather than stop here.
+        fs::copy_file(files / L"tools" / L"VampireRainRelay.exe", dir / L"VampireRainRelay.exe", fs::copy_options::overwrite_existing, ec);
+        if (ec)
+            Log("kept the old VampireRainRelay.exe (is it running?): " + ec.message());
         Copy(files / L"README.md", dir / L"README.md");
         MakeDir(dir / L"licenses");
         for (auto& e : fs::directory_iterator(files / L"licenses"))
