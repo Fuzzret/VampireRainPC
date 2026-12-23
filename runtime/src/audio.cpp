@@ -67,18 +67,20 @@ namespace
     VoiceCallback g_voiceCallback;
     std::vector<float> g_buffers(size_t(kQueuedFrames) * kChannels * kFrameSamples);
     uint32_t g_nextBuffer = 0;
+    std::mutex g_voiceMutex; // Submit against CloseOutput and InitOutput
 
-    bool InitOutput()
+    // `quiet` for the repeated tries after the output stopped.
+    bool InitOutput(bool quiet = false)
     {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (FAILED(XAudio2Create(&g_xaudio, 0, XAUDIO2_DEFAULT_PROCESSOR)))
         {
-            LOG("[audio] XAudio2 unavailable - no sound");
+            if (!quiet) LOG("[audio] XAudio2 unavailable - no sound");
             return false;
         }
         if (FAILED(g_xaudio->CreateMasteringVoice(&g_master)))
         {
-            LOG("[audio] no audio output device - no sound");
+            if (!quiet) LOG("[audio] no audio output device - no sound");
             return false;
         }
         WAVEFORMATEXTENSIBLE fmt = {};
@@ -95,7 +97,7 @@ namespace
         fmt.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
         if (FAILED(g_xaudio->CreateSourceVoice(&g_voice, &fmt.Format, 0, XAUDIO2_DEFAULT_FREQ_RATIO, &g_voiceCallback)))
         {
-            LOG("[audio] couldn't create the output voice - no sound");
+            if (!quiet) LOG("[audio] couldn't create the output voice - no sound");
             return false;
         }
         g_voice->Start();
@@ -103,8 +105,23 @@ namespace
         return true;
     }
 
+    // Closes the output and, with it, every buffer still queued.
+    void CloseOutput()
+    {
+        std::lock_guard lock(g_voiceMutex);
+        if (g_voice) g_voice->DestroyVoice();
+        if (g_master) g_master->DestroyVoice();
+        if (g_xaudio) g_xaudio->Release();
+        g_voice = nullptr;
+        g_master = nullptr;
+        g_xaudio = nullptr;
+        std::lock_guard slots(g_slotMutex);
+        g_freeSlots = kQueuedFrames;
+    }
+
     void Submit(uint32_t guestSamples)
     {
+        std::lock_guard voiceLock(g_voiceMutex);
         if (!g_voice)
             return;
         float* out = &g_buffers[size_t(g_nextBuffer) * kChannels * kFrameSamples];
@@ -129,17 +146,20 @@ namespace
         }
     }
 #else
-    bool InitOutput() { return false; }
+    bool InitOutput(bool = false) { return false; }
     void Submit(uint32_t) {}
+    void CloseOutput() {}
 #endif
 
-    bool g_haveOutput = false;
+    std::atomic<bool> g_haveOutput{ false };
 
     void AudioThread()
     {
         ProfileRegisterCurrentThread("audio");
         using clock = std::chrono::steady_clock;
-        auto next = clock::now();
+        auto next = clock::now(), retry = next;
+        int stuck = 0;       // waits in a row with nothing finishing
+        bool lost = false;   // the output stopped: try to open it again
         while (g_running)
         {
             if (g_haveOutput)
@@ -147,13 +167,45 @@ namespace
                 // Wait for room, then let the game mix the next frame.
                 std::unique_lock lock(g_slotMutex);
                 if (!g_slotCv.wait_for(lock, std::chrono::milliseconds(100), [] { return g_freeSlots > 0; }))
+                {
+                    // Nothing has played for two seconds: the output is gone
+                    // (no sound device left, say). Waiting on it would stop the
+                    // game's mixing, and whatever the game times by its sound.
+                    if (++stuck < 20)
+                        continue;
+                    lock.unlock();
+                    LOG("[audio] the output stopped playing - carrying on without sound");
+                    g_haveOutput = false;
+                    CloseOutput();
+                    lost = true;
+                    stuck = 0;
+                    next = clock::now();
+                    retry = next + std::chrono::seconds(5);
                     continue;
+                }
+                stuck = 0;
                 g_freeSlots--;
             }
             else
             {
                 next += std::chrono::nanoseconds(5333333); // 256 / 48000 s
                 std::this_thread::sleep_until(next);
+                if (lost && clock::now() >= retry)
+                {
+                    bool opened;
+                    {
+                        std::lock_guard lock(g_voiceMutex);
+                        opened = InitOutput(true);
+                    }
+                    if (opened)
+                    {
+                        lost = false;
+                        g_haveOutput = true;
+                        continue;
+                    }
+                    CloseOutput(); // whatever part of it did open
+                    retry = clock::now() + std::chrono::seconds(5);
+                }
             }
             if (uint32_t cb = g_callback.load())
                 CallGuest(cb, g_callbackContext.load());
