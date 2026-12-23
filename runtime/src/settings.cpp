@@ -165,6 +165,7 @@ namespace settings
                         }
                     }
             }
+            else if (k == "logic_fallback") g_settings.logicFallback = n != 0;
             else if (k == "logic_fps") g_settings.logicFps = n == 60 ? 60u : 30u;
             else if (k == "logic60_fixes") g_settings.logic60Fixes = v;
             else if (k == "frame_rate")
@@ -229,6 +230,8 @@ namespace settings
           << "; 30 = original. 60 = experimental: the game runs its logic at 60 fps; some things may\n"
           << "; still run fast.\n"
           << "logic_fps = " << g_settings.logicFps << "\n"
+          << "; With 60: go back to 30 while the PC is too slow for 60 (otherwise the game plays in slow motion)\n"
+          << "logic_fallback = " << (g_settings.logicFallback ? 1 : 0) << "\n"
           << "; Game addresses of timing values to hold at their 60 fps value in that mode (the Esc menu's\n"
           << "; \"60 fps timing fixes\" finds and ticks them): 82001234, 82001238:f64 (a double), 8200123C=0.5 (a fixed value)\n"
           << "logic60_fixes = " << g_settings.logic60Fixes << "\n"

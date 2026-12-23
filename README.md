@@ -316,6 +316,11 @@ game itself run at 60. The game's time step is changed to 1/60 second and the
 camera's turn speed is halved, so things move at their normal speed. It
 switches at once, so you can flip back and forth to compare.
 
+If your PC can't make 60 frames a second in a busy place, the game goes back
+to 30 there and tries 60 again after a while; without this it would play in
+slow motion. Untick **Go back to 30 when too slow** (or set
+`logic_fallback = 0`) to turn that off. It never happens in online games.
+
 Checked so far, in the first mission: running, walking and turning, the
 start-up logos, the title screen and menus, the opening cutscenes, the camera
 flight over the map, conversations without voices and pistol fire are as fast
