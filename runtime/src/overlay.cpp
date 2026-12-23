@@ -674,11 +674,16 @@ namespace overlay
                 {
                     float measured = logicrate::MeasuredGameFps();
                     char text[64];
-                    if (measured > 1.0f)
+                    if (logicrate::SlowedDown())
+                        snprintf(text, sizeof(text), "At 30 for now: this PC is too slow for 60 here.");
+                    else if (measured > 1.0f)
                         snprintf(text, sizeof(text), "The game is making %.0f frames a second.", measured);
                     else
                         snprintf(text, sizeof(text), "Experimental: some things may still run fast.");
                     Note(text);
+                    Label("Go back to 30 when too slow");
+                    ImGui::Checkbox("##fallback", &st.logicFallback);
+                    Note("Otherwise the game plays in slow motion when this PC can't make 60.");
                 }
             }
             Label("Vertical sync");

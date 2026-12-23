@@ -444,6 +444,12 @@ namespace
             r.Read(); // signature
             uint32_t front = r.Read(), w = r.Read(), h = r.Read();
             gpu::OnSwap(front, w, h);
+            // Work since the last frame, up to the last finished batch of commands.
+            static double lastWork = 0;
+            double work = g_cpBusyUs - g_cpWaitMemUs;
+            if (work >= lastWork) // (the counts start over now and then)
+                logicrate::NoteDrawWork(work - lastWork);
+            lastWork = work;
             static uint64_t cpSwaps = 0;
             if (++cpSwaps % 300 == 0)
             {
