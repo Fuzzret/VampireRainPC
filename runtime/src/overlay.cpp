@@ -8,6 +8,7 @@
 #include "kernel.h"
 #include "net_tunnel.h"
 #include "report.h"
+#include "save_backup.h"
 #include "settings.h"
 #include "updater.h"
 #include "logic_rate.h"
@@ -599,6 +600,84 @@ namespace overlay
         void DrawInternetSettings();
         void DrawUpdates();
 
+        // Saves: going back to a backup, and opening every mission. Read from
+        // disk when the menu opens and after each change (g_saves.stale).
+        struct
+        {
+            bool stale = true, failed = false;
+            std::vector<std::string> backups;
+            saves::Changes pending;
+            int chosen = 0;
+        } g_saves;
+
+        // "20261227-180420" as "27 Dec 2026, 18:04:20".
+        std::string BackupLabel(const std::string& name)
+        {
+            tm t = {};
+            char text[64];
+            if (sscanf(name.c_str(), "%4d%2d%2d-%2d%2d%2d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec) != 6 ||
+                t.tm_mon < 1 || t.tm_mon > 12)
+                return name;
+            t.tm_year -= 1900;
+            t.tm_mon -= 1;
+            return strftime(text, sizeof(text), "%d %b %Y, %H:%M:%S", &t) ? text : name;
+        }
+
+        void DrawSaves()
+        {
+            ImGui::SeparatorText("Saves");
+            if (g_saves.stale)
+            {
+                g_saves.stale = false;
+                g_saves.backups = saves::Backups();
+                g_saves.pending = saves::Pending();
+                g_saves.chosen = 0;
+            }
+            auto change = [](const saves::Changes& c) {
+                g_saves.failed = !saves::SetPending(c);
+                g_saves.stale = true;
+            };
+            saves::Changes next = g_saves.pending;
+            Label("Go back to a backup");
+            if (g_saves.backups.empty())
+                ImGui::TextDisabled("None yet. One is made at each start after the saves changed.");
+            else
+            {
+                g_saves.chosen = std::clamp(g_saves.chosen, 0, int(g_saves.backups.size()) - 1);
+                if (ImGui::BeginCombo("##backup", BackupLabel(g_saves.backups[size_t(g_saves.chosen)]).c_str()))
+                {
+                    for (int i = 0; i < int(g_saves.backups.size()); i++)
+                        if (ImGui::Selectable(BackupLabel(g_saves.backups[size_t(i)]).c_str(), i == g_saves.chosen))
+                            g_saves.chosen = i;
+                    ImGui::EndCombo();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Use it"))
+                {
+                    next.restore = g_saves.backups[size_t(g_saves.chosen)];
+                    change(next);
+                }
+            }
+            if (!g_saves.pending.unlock && ImGui::Button("Unlock all missions"))
+            {
+                next.unlock = true;
+                change(next);
+            }
+            if (g_saves.pending.Any())
+            {
+                std::string what = "At the next start:";
+                if (!g_saves.pending.restore.empty())
+                    what += " go back to the saves of " + BackupLabel(g_saves.pending.restore) + ".";
+                if (g_saves.pending.unlock)
+                    what += " Unlock all missions.";
+                ImGui::TextWrapped("%s Your saves are backed up first.", what.c_str());
+                if (ImGui::Button("Don't change my saves"))
+                    change({});
+            }
+            if (g_saves.failed)
+                ImGui::TextWrapped("That couldn't be saved. Is the game's folder read-only?");
+        }
+
         void DrawSettingsPage()
         {
             settings::Settings& st = settings::Get();
@@ -717,6 +796,17 @@ namespace overlay
             }
 
             {
+                // In steps of 5%, so a controller gets through it quickly.
+                int step = (int(st.fieldOfView) - 100) / 5;
+                char text[16] = "Original";
+                if (st.fieldOfView != 100)
+                    snprintf(text, sizeof(text), "%u%%%%", st.fieldOfView);
+                Label("Field of view");
+                if (ImGui::SliderInt("##fov", &step, 0, 20, text, ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput))
+                    st.fieldOfView = uint32_t(100 + step * 5);
+            }
+
+            {
                 static const char* const sizes[] = { "Normal", "Large", "Larger" };
                 int m = st.menuScale >= 150 ? 2 : st.menuScale >= 125 ? 1 : 0;
                 Label("Menu size");
@@ -745,6 +835,7 @@ namespace overlay
             if (st.voiceChat != g_startVoice)
                 Note("Used from the next online game.");
             DrawInternetSettings();
+            DrawSaves();
             DrawUpdates();
 
             ImGui::SeparatorText("Problems");
@@ -763,6 +854,7 @@ namespace overlay
                 ImGui::TextDisabled("Logs and settings in a zip, without your name or internet addresses. Nothing is sent.");
 
             ImGui::SeparatorText("Startup");
+            ImGui::Checkbox("Skip the logos when the game starts", &st.skipLogos);
             ImGui::Checkbox("Open the settings window before the game starts", &st.showLauncher);
         }
 
@@ -1189,6 +1281,8 @@ namespace overlay
         snprintf(g_joinBuf, sizeof(g_joinBuf), "%s", st.joinAddress.c_str());
         snprintf(g_passwordBuf, sizeof(g_passwordBuf), "%s", st.internetPassword.c_str());
         g_quitAsked = false;
+        g_saves.stale = true;
+        g_saves.failed = false;
         g_captureRow = -1;
         g_hint = false;
         g_updateHint = false;

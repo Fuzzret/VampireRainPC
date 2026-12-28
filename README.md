@@ -21,6 +21,8 @@ the executable on your computer.
   vsync; windowed, borderless window or fullscreen (Alt+Enter switches)
 - Other screen shapes: 4:3, 16:10, 16:9, 21:9 and 32:9 (the view widens or
   narrows instead of stretching; set Aspect ratio in the menu)
+- Field of view: up to twice as wide as the original while you play
+- Optional: skip the logos when the game starts, and unlock all missions
 - Keyboard and mouse, with direct mouse camera control and rebindable keys;
   Xbox controllers work too, with
   adjustable vibration, and every menu and setting can be used with a
@@ -155,7 +157,11 @@ change, which makes the startup take longer once.
 
 Whenever your saves have changed, the game copies them at its next start to
 `userdata\save_backups\<date-time>\` and keeps the newest ten. To go back to
-one, close the game and copy what's in that folder over `userdata\content\`.
+one, open the menu (Esc, Settings, Saves), pick it and choose **Use it**; the
+game puts it in place the next time it starts. **Unlock all missions** is in the
+same place and also happens at the next start. Your saves at that moment are
+backed up first, so either can be undone. By hand: close the game and copy
+what's in a backup's folder over `userdata\content\`.
 
 To report a problem, choose **Save a problem report** in the menu (Esc,
 Settings, Problems). It puts the logs and settings in a zip in the game's
@@ -326,11 +332,16 @@ start-up logos, the title screen and menus, the opening cutscenes, the camera
 flight over the map, conversations without voices and pistol fire are as fast
 as at 30 fps.
 
+Also measured: the mission clock and play time, and in LAN games the match
+clock, coming back after dying (and the protection after it), and how other
+players move. Players at 30 and 60 fps can play together, but everyone needs a
+version with these fixes: an older one at 60 fps runs its clocks at double speed.
+
 Known to be wrong or not checked:
 
-- Later missions and cutscenes, other weapons and online games have not been measured.
-  Anything the game counts in frames rather than seconds runs twice as fast.
-- LAN and internet games need every player on the same setting.
+- Every mission has been started and played briefly at 60 fps, but later cutscenes
+  and other weapons have not been measured. Anything the game counts in frames
+  rather than seconds runs twice as fast.
 
 If something runs fast, open **60 fps timing fixes (advanced)** in the
 Settings tab, press **Find timing values**, close the menu, play the part that

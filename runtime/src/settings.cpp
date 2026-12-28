@@ -118,6 +118,8 @@ namespace settings
                     if (v == kAspectNames[i])
                         g_settings.aspectRatio = AspectRatio(i);
             }
+            else if (k == "field_of_view") g_settings.fieldOfView = std::clamp<uint32_t>(n, 100, 200);
+            else if (k == "skip_logos") g_settings.skipLogos = n != 0;
             else if (k == "vsync") g_settings.vsync = n != 0;
             else if (k == "render_scale") g_settings.renderScale = std::clamp<uint32_t>(n, 1, 4);
 #ifdef VR_HAVE_IMGUI
@@ -225,6 +227,10 @@ namespace settings
           << "anti_aliasing = " << g_settings.antiAliasing << "\n"
           << "; auto (the window's or monitor's shape), 4:3, 16:10, 16:9, 21:9 or 32:9\n"
           << "aspect_ratio = " << kAspectNames[int(g_settings.aspectRatio)] << "\n"
+          << "; how much wider the view is during play, in percent: 100 (original) to 200\n"
+          << "field_of_view = " << g_settings.fieldOfView << "\n"
+          << "; 1 = go straight to the title screen when the game starts\n"
+          << "skip_logos = " << (g_settings.skipLogos ? 1 : 0) << "\n"
           << "frame_rate = " << (g_settings.frameRate ? std::to_string(g_settings.frameRate) : std::string("unlimited")) << "\n"
           << "[game speed]\n"
           << "; 30 = original. 60 = experimental: the game runs its logic at 60 fps; some things may\n"

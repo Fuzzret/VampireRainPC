@@ -247,6 +247,8 @@ namespace input
 
     bool ReadPad(uint16_t& buttons, uint8_t& lt, uint8_t& rt, int16_t& lx, int16_t& ly, int16_t& rx, int16_t& ry)
     {
+        if (ReadScriptedPad(buttons, lt, rt, lx, ly, rx, ry))
+            return true;
         buttons = 0;
         lt = rt = 0;
         lx = ly = rx = ry = 0;

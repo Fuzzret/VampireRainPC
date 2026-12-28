@@ -182,6 +182,13 @@ namespace
     std::vector<ProfiledThread> g_profiled;
 }
 
+void RaiseThreadPriority()
+{
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#endif
+}
+
 void ProfileRegisterCurrentThread(const std::string& name)
 {
 #ifdef _WIN32
@@ -336,6 +343,7 @@ GuestThread* CreateGuestThread(uint32_t entry, uint32_t arg0, uint32_t arg1,
 
     StartHostThread([t, entry, arg0, arg1] {
         t_current = t;
+        RaiseThreadPriority();
         ProfileRegisterCurrentThread("guest " + std::to_string(t->id) + (t->name.empty() ? std::string() : " (" + t->name + ")"));
         {
             std::unique_lock lock(g_sync);

@@ -56,6 +56,9 @@ GuestThread* FindThreadByKThread(uint32_t kthread);
 // CPU-time profiling: threads register themselves; ProfileReport logs how
 // much CPU each used per frame since the previous report.
 void ProfileRegisterCurrentThread(const std::string& name);
+// For the threads a frame depends on: they mostly sleep, and when the computer
+// is busy, waiting their turn behind other programs shows as stutter.
+void RaiseThreadPriority();
 void ProfileReport(uint32_t frames);
 // Samples where each guest thread is executing (Windows) and adds the
 // busiest thread's hottest functions to ProfileReport. `symbolize` turns a

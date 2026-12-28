@@ -421,6 +421,15 @@ GUEST_IMPORT(NetDll_bind)
         a.sin_addr.s_addr = g_localIp; // each test copy on its own loopback address
     int r = bind(h, reinterpret_cast<sockaddr*>(&a), sizeof(a));
     NETLOG("[net] bind socket %u to %s: %s", ARG32(1), AddrStr(a).c_str(), r == 0 ? "ok" : "failed");
+    if (r != 0 && a.sin_port)
+    {
+        // The game doesn't expect this and would wait forever (a console has
+        // nothing else that could use its ports). With another port it goes
+        // on, and just doesn't find anyone.
+        LOG("[net] port %u is used by another program (or a second copy of the game): other players can't be reached", ntohs(a.sin_port));
+        a.sin_port = 0;
+        r = bind(h, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+    }
     RETURN(r == 0 ? 0 : kSocketError);
 }
 

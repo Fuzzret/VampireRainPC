@@ -49,6 +49,32 @@ void GpuRingKick()
 
 namespace
 {
+    // Something one thread waits for and another announces. The waits below have
+    // a time limit as well, so a missed announcement costs a millisecond.
+    struct Signal
+    {
+        std::atomic<uint32_t> count{ 0 };
+        void Announce()
+        {
+            count.fetch_add(1, std::memory_order_seq_cst);
+#ifdef _WIN32
+            WakeByAddressAll((void*)&count);
+#endif
+        }
+        // `seen` is the count from before the condition was last checked.
+        void Wait(uint32_t seen)
+        {
+#ifdef _WIN32
+            WaitOnAddress((volatile void*)&count, &seen, sizeof(seen), 1);
+#else
+            (void)seen;
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+#endif
+        }
+    };
+    Signal g_fenceWritten; // the command processor wrote a fence
+    Signal g_vblankDone;   // the game's vblank handler has run
+
     // Registers (dword index into the 0x7FC80000 block)
     constexpr uint32_t REG_CP_RB_WPTR = 0x01C5;
     constexpr uint32_t REG_SCRATCH_UMSK = 0x01DC;
@@ -191,6 +217,7 @@ namespace
 
     // Command processor timing, reported every 300 swaps.
     double g_cpBusyUs = 0, g_cpWaitMemUs = 0;
+    double g_cpIdleUs = 0, g_cpWaitAllUs = 0; // (never cleared)
     std::chrono::steady_clock::time_point g_cpReportStart = std::chrono::steady_clock::now();
 
     // SET_CONSTANT / LOAD_ALU_CONSTANT target: type selects the register block.
@@ -279,6 +306,7 @@ namespace
         {
             uint32_t initiator = r.Read(), addr = r.Read(), value = r.Read();
             GpuWrite32(addr, (initiator >> 31) ? uint32_t(g_vblankCount.load()) : value);
+            g_fenceWritten.Announce();
             break;
         }
         case PM4_EVENT_WRITE_EXT:
@@ -316,12 +344,20 @@ namespace
             if (info & 0x10) // memory: wait (like the hardware) until the CPU updates it
             {
                 auto start = std::chrono::steady_clock::now();
-                struct WaitTimer { std::chrono::steady_clock::time_point t; ~WaitTimer() { g_cpWaitMemUs += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t).count(); } } wt{ start };
+                struct WaitTimer { std::chrono::steady_clock::time_point t; ~WaitTimer() { const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t).count(); g_cpWaitMemUs += us; g_cpWaitAllUs += us; } } wt{ start };
                 bool reported = false;
-                while (!CompareFunc(info, GpuRead32(pollAddr) & mask, ref))
+                for (uint32_t tries = 0;; tries++)
                 {
+                    const uint32_t seen = g_vblankDone.count.load();
                     SyncCpuScratchWrites();
-                    std::this_thread::yield();
+                    if (CompareFunc(info, GpuRead32(pollAddr) & mask, ref))
+                        break;
+                    // Usually the wait is for the next vblank, most of a frame
+                    // away: after a moment, sleep until its handler has run.
+                    if (tries < 64)
+                        std::this_thread::yield();
+                    else
+                        g_vblankDone.Wait(seen);
                     if (!reported && std::chrono::steady_clock::now() - start > std::chrono::seconds(5))
                     {
                         reported = true;
@@ -444,6 +480,21 @@ namespace
             r.Read(); // signature
             uint32_t front = r.Read(), w = r.Read(), h = r.Read();
             gpu::OnSwap(front, w, h);
+            if (g_verbose)
+            {
+                // Goes with the renderer's list of slow frames: how long the
+                // drawing thread waited for the game.
+                static auto last = std::chrono::steady_clock::now();
+                static double idle = 0, waits = 0;
+                const auto now = std::chrono::steady_clock::now();
+                const double ms = std::chrono::duration<double, std::milli>(now - last).count();
+                if (ms >= 60.0)
+                    LOG("[slow frame]   of %.0f ms, no commands %.1f, waiting for the game's signals %.1f", ms, (g_cpIdleUs - idle) / 1000,
+                        (g_cpWaitAllUs - waits) / 1000);
+                last = now;
+                idle = g_cpIdleUs;
+                waits = g_cpWaitAllUs;
+            }
             // Work since the last frame, up to the last finished batch of commands.
             static double lastWork = 0;
             double work = g_cpBusyUs - g_cpWaitMemUs;
@@ -511,6 +562,7 @@ namespace
     void CommandProcessorThread()
     {
         ProfileRegisterCurrentThread("gpu command processor");
+        RaiseThreadPriority();
         uint32_t rptr = 0;
         for (;;)
         {
@@ -543,13 +595,18 @@ namespace
                 rptr = wptr;
             }
             else
+            {
+                auto t0 = std::chrono::steady_clock::now();
                 WaitForRingKick(kicks);
+                g_cpIdleUs += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+            }
         }
     }
 
     void VblankThread()
     {
         ProfileRegisterCurrentThread("vblank");
+        RaiseThreadPriority();
         using clock = std::chrono::steady_clock;
         auto next = clock::now();
         // The game waits for two display refreshes per frame (30 fps at
@@ -570,8 +627,28 @@ namespace
             g_vblankCount++;
             logicrate::OnVblank();
             DispatchInterrupt(0, 2);
+            g_vblankDone.Announce();
         }
     }
+}
+
+// One turn of Direct3D's wait loop (r3: the wait; +0 the device, +8 the fence
+// value last seen). On the console it burns a few cycles and returns. Most of
+// the game thread's time went into it, so while it waits for a fence (the call
+// in sub_820EBA38) the thread sleeps until the command processor writes one.
+PPC_FUNC_IMPL(__imp__sub_820EA960);
+PPC_FUNC(sub_820EA960)
+{
+    if (uint32_t(ctx.lr) == 0x820EBAC4)
+    {
+        const uint32_t fence = Load32(Load32(ctx.r3.u32) + 10768), last = Load32(ctx.r3.u32 + 8);
+        for (int i = 0; i < 64 && Load32(fence) == last; i++)
+            std::this_thread::yield();
+        const uint32_t seen = g_fenceWritten.count.load();
+        if (Load32(fence) == last)
+            g_fenceWritten.Wait(seen);
+    }
+    __imp__sub_820EA960(ctx, base);
 }
 
 void InitVideo(const std::string& g_dataDir)

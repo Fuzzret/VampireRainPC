@@ -125,6 +125,38 @@ midasm_hook = [
     { name = "FrameCountUp", address = 0x82238ABC, registers = ["r11"] },
     { name = "FrameStepUp", address = 0x82238DEC, registers = ["f13", "f12"] },
     { name = "FrameStepDown", address = 0x82238E0C, registers = ["f13", "f12"] },
+    # The clock of missions, trials and online games, up and down
+    { name = "FrameCountUp", address = 0x82220C70, registers = ["r10"] },
+    { name = "FrameCountDown", address = 0x82220C8C, registers = ["r10"] },
+    # ... the play time
+    { name = "FrameStep", address = 0x822220EC, registers = ["f0"] },
+    # Online games: coming back after dying, protection after that, scoring, hits and effects
+    { name = "FrameCountDown", address = 0x822952F0, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x82295374, registers = ["r11"] },
+    # ... what happens on the 30th frame happens once
+    { name = "FrameStandsStill", address = 0x82295380, registers = ["r11"], jump_address_on_true = 0x822953F0 },
+    { name = "FrameCountUp", address = 0x82295544, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x822922A4, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x82294664, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x82294668, registers = ["r10"] },
+    { name = "FrameCountUp", address = 0x82294788, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x82294A64, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x822989D8, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x82298C88, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8229926C, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x82299978, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x82299DF8, registers = ["r11"] },
+    { name = "FrameCountDown", address = 0x8229A524, registers = ["r11"] },
+    # ... the length of each stage of a game, and the wait between searches for one
+    { name = "FrameCountUp", address = 0x82295908, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x821CBA44, registers = ["r11"] },
+    # ... how long a message such as "Terminated You!" stays
+    { name = "FrameWholeStep", address = 0x8218B350, registers = ["r11"] },
+    # ... the nightwalker gauge
+    { name = "FrameStep", address = 0x82298B34, registers = ["f0"] },
+    # ... players who are not heard from: too few messages in 900 frames, or the fewest for 90
+    { name = "FrameCountUp", address = 0x82297434, registers = ["r11"] },
+    { name = "FrameCountUp", address = 0x822976C8, registers = ["r11"] },
     # Vibration
     { name = "FrameStepDown", address = 0x82181388, registers = ["f0", "f30"] },
 ]
