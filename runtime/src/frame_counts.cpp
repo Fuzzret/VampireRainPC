@@ -40,6 +40,14 @@ void FrameCountDown(PPCRegister& value)
         value.s64 += 1;
 }
 
+// In front of "count -= frames", where frames is the time step in thirtieths of
+// a second as a whole number: at 60 fps that is always 0.
+void FrameWholeStep(PPCRegister& frames)
+{
+    if (logicrate::StepScale() != 1.0f)
+        frames.s64 = Still(Load32(kFrameNumber)) ? 0 : 1;
+}
+
 // In front of "if (count == 5)", for a count that went up at the end of the
 // last frame. While it stands still it would be 5 for more than one frame, and
 // what should happen once would happen again.
@@ -47,6 +55,13 @@ void FrameCountSeen(PPCRegister& value)
 {
     if (Still(Load32(kFrameNumber) - 1))
         value.s64 = -1;
+}
+
+// Skips what follows in frames where counters stand still, for what belongs to
+// one count: it would happen again in the next frame.
+bool FrameStandsStill(PPCRegister&)
+{
+    return Still(Load32(kFrameNumber));
 }
 
 // In front of "value += step" and "value -= step", where step is per frame.

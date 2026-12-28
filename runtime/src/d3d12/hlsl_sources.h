@@ -45,7 +45,7 @@ uint xe_swap32(uint v, uint endian)
     return v;
 }
 
-// EDRAM layout: 2048 tiles of 80x16 samples (40x16 for 64bpp formats). At a
+// EDRAM layout: 2048 tiles (XE_EDRAM_MASK + 1; 4096 for very wide pictures) of 80x16 samples (40x16 for 64bpp formats). At a
 // render resolution scale S every sample is S x S host samples, so tiles are
 // 80S x 16S; xs/ys are host (scaled) sample coordinates.
 uint xe_edram_index(uint base, uint pitch_tiles, uint xs, uint ys, bool is64)
@@ -54,11 +54,11 @@ uint xe_edram_index(uint base, uint pitch_tiles, uint xs, uint ys, bool is64)
     if (!is64)
     {
         const uint tw = 80u * XE_RES_SCALE;
-        uint tile = (base + (ys / th) * pitch_tiles + xs / tw) & 2047u;
+        uint tile = (base + (ys / th) * pitch_tiles + xs / tw) & XE_EDRAM_MASK;
         return tile * ts + (ys % th) * tw + xs % tw;
     }
     const uint tw64 = 40u * XE_RES_SCALE;
-    uint tile64 = (base + (ys / th) * pitch_tiles * 2u + xs / tw64) & 2047u;
+    uint tile64 = (base + (ys / th) * pitch_tiles * 2u + xs / tw64) & XE_EDRAM_MASK;
     return tile64 * ts + ((ys % th) * tw64 + xs % tw64) * 2u;
 }
 
@@ -316,7 +316,10 @@ float4 xe_tfetch(uint fc, uint dimension, float4 coords, float4 offset, bool unn
     // HUD drawn for a 1280x720 screen while the game renders at another
     // size (other aspect ratios): positions move into a centred 1280x720 box,
     // and points on the screen's edges go to the real edges (full-screen
-    // overlays and edge-to-edge bars still cover the screen).
+    // overlays and edge-to-edge bars still cover the screen). Points outside the
+    // screen stay as far outside: the pause menu's frame is drawn a little
+    // larger than the screen, and would be squashed otherwise. Points at or past
+    // the real edges belong to passes that know the real size: left alone.
     inline const char* kFitHud = R"HLSL(
 float2 xe_fit_hud(float2 s)
 {
@@ -326,9 +329,11 @@ float2 xe_fit_hud(float2 s)
     float2 win = float2(asfloat(xe_sys[83].w), asfloat(xe_sys[84].w));
     float2 size = asfloat(xe_sys[84].xy);
     float2 ui = s - win; // in the 1280x720 layout
-    ui.x = ui.x <= 1.0 ? 0.0 : (ui.x >= 1279.0 ? size.x : ui.x + d.x);
-    ui.y = ui.y <= 1.0 ? 0.0 : (ui.y >= 719.0 ? size.y : ui.y + d.y);
-    return ui + win;
+    bool2 real = ui >= size - 1.0;
+    float2 grow = size / float2(1280.0, 720.0);
+    ui.x = ui.x <= 1.0 ? min(ui.x, 0.0) * grow.x : (ui.x >= 1279.0 ? size.x + max(ui.x - 1280.0, 0.0) * grow.x : ui.x + d.x);
+    ui.y = ui.y <= 1.0 ? min(ui.y, 0.0) * grow.y : (ui.y >= 719.0 ? size.y + max(ui.y - 720.0, 0.0) * grow.y : ui.y + d.y);
+    return float2(real.x ? s.x : ui.x + win.x, real.y ? s.y : ui.y + win.y);
 }
 )HLSL";
 

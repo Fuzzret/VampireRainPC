@@ -271,11 +271,11 @@ uint xe_edram_index_c(uint base, uint pitch_tiles, uint xs, uint ys, bool is64)
     if (!is64)
     {
         const uint tw = 80u * XE_RES_SCALE;
-        uint tile = (base + (ys / th) * pitch_tiles + xs / tw) & 2047u;
+        uint tile = (base + (ys / th) * pitch_tiles + xs / tw) & XE_EDRAM_MASK;
         return tile * ts + (ys % th) * tw + xs % tw;
     }
     const uint tw64 = 40u * XE_RES_SCALE;
-    uint tile64 = (base + (ys / th) * pitch_tiles * 2u + xs / tw64) & 2047u;
+    uint tile64 = (base + (ys / th) * pitch_tiles * 2u + xs / tw64) & XE_EDRAM_MASK;
     return tile64 * ts + ((ys % th) * tw64 + xs % tw64) * 2u;
 }
 

@@ -23,6 +23,11 @@ namespace settings
         uint32_t renderScale = 1;   // internal resolution multiplier (1 = 1280x720)
         uint32_t antiAliasing = 0;  // 0 off, 1 FXAA (edge smoothing on the final image)
         AspectRatio aspectRatio = AspectRatio::R16x9;
+        // How much wider the view is during play, in percent (100 = original;
+        // see mouselook.cpp).
+        uint32_t fieldOfView = 100;
+        // Go straight to the title screen (game_fixes.cpp).
+        bool skipLogos = false;
         // Displayed frame rate: 30, 60, 120, 144, or 0 = unlimited. The game
         // itself runs at logicFps (its simulation advances one step per
         // frame); above that the renderer draws in-between frames by blending

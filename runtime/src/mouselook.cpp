@@ -29,6 +29,9 @@ namespace
         memcpy(&f, &v, 4);
         return f;
     }
+
+    // Zoom of the scope or sight in use (1 = none), from the last update.
+    float g_zoom = 1.0f;
 }
 
 PPC_FUNC_IMPL(__imp__sub_82197C08);
@@ -36,6 +39,17 @@ PPC_FUNC(sub_82197C08)
 {
     uint32_t obj = ctx.r3.u32, params = ctx.r4.u32;
     float dx, dy;
+
+    // Zoom, by the same rule as the game's own turn speed.
+    g_zoom = 1.0f;
+    if (const uint32_t state = obj ? Load32(obj - 68) : 0)
+    {
+        const bool zoomed = (Load8(state + 1) && Load8(state + 2) && Load8(state + 4) == 6) || Load32(state + 96) != 0;
+        const float zoom = LoadF(state + 100);
+        if (zoomed && zoom > 0.01f && std::isfinite(zoom))
+            g_zoom = zoom;
+    }
+
     if (obj && params && input::TakeCameraDelta(dx, dy) && (dx != 0.0f || dy != 0.0f))
     {
         const auto& st = settings::Get();
@@ -44,14 +58,7 @@ PPC_FUNC(sub_82197C08)
         float k = 0.0011f * float(std::max(1u, st.mouseSensitivity)) / 50.0f;
 
         // Slower while aiming/zoomed, by the same factor the game uses.
-        uint32_t state = Load32(obj - 68);
-        if (state)
-        {
-            bool zoomed = (Load8(state + 1) && Load8(state + 2) && Load8(state + 4) == 6) || Load32(state + 96) != 0;
-            float zoom = LoadF(state + 100);
-            if (zoomed && zoom > 0.01f && std::isfinite(zoom))
-                k /= zoom;
-        }
+        k /= g_zoom;
 
         // Stick right turns the yaw down, stick up raises the pitch.
         float yaw = LoadF(obj + 704) - dx * k;
@@ -84,4 +91,21 @@ PPC_FUNC(sub_82197C08)
     if (scale)
         for (uint32_t i = 0; i < 4; i++)
             StoreF32(params + 16 + i * 4, saved[i]);
+}
+
+// Field of view. This sets the camera's vertical angle (f1, radians). The call
+// at 821988FC is the camera behind the player; cutscenes and menus have their
+// own calls and keep the original view. The setting widens the picture by that
+// much. Zooming in fades it out, so a scope (2x and up) shows what it always did.
+PPC_FUNC_IMPL(__imp__sub_821FB2C0);
+PPC_FUNC(sub_821FB2C0)
+{
+    const uint32_t percent = settings::Get().fieldOfView;
+    const double angle = ctx.f1.f64;
+    if (percent > 100 && uint32_t(ctx.lr) == 0x82198900 && angle > 0.0 && angle < 2.0)
+    {
+        const double wider = 1.0 + (percent / 100.0 - 1.0) * std::clamp(2.0 - double(g_zoom), 0.0, 1.0);
+        ctx.f1.f64 = double(float(2.0 * std::atan(std::tan(angle / 2.0) * wider)));
+    }
+    __imp__sub_821FB2C0(ctx, base);
 }

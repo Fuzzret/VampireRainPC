@@ -156,6 +156,7 @@ namespace
     void AudioThread()
     {
         ProfileRegisterCurrentThread("audio");
+        RaiseThreadPriority();
         using clock = std::chrono::steady_clock;
         auto next = clock::now(), retry = next;
         int stuck = 0;       // waits in a row with nothing finishing

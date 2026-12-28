@@ -1,5 +1,7 @@
-// Fixes for bugs in the game itself that a console never shows.
+// Fixes for bugs in the game itself that a console never shows, and small
+// changes to it that the player can choose.
 #include "kernel.h"
+#include "settings.h"
 
 #include <chrono>
 #include <thread>
@@ -23,4 +25,28 @@ PPC_FUNC(sub_820D2D20)
     while (!GuestAtomic32(kFrame + 20).load() || !GuestAtomic32(kFrame + 24).load())
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     __imp__sub_820D2D20(ctx, base);
+}
+
+// Skip start-up logos. This runs the logo screen (r3: +0 its state, +4 the
+// animation ui\logo\Logo.csv) once a frame. In state 1 (the first notice) and
+// 2 (the logos) it does what it does itself when the last logo is over: hide
+// the animation, start the fade and go to state 3, which ends in the title.
+PPC_FUNC_IMPL(__imp__sub_82274860);
+PPC_FUNC_IMPL(__imp__sub_821501A0); // (animation, shown)
+PPC_FUNC_IMPL(__imp__sub_821FCBD8); // (fade number, how much)
+PPC_FUNC(sub_82274860)
+{
+    const uint32_t screen = ctx.r3.u32, state = Load32(screen);
+    if (!settings::Get().skipLogos || (state != 1 && state != 2) || !Load32(screen + 4))
+    {
+        __imp__sub_82274860(ctx, base);
+        return;
+    }
+    ctx.r3.u64 = Load32(screen + 4);
+    ctx.r4.u64 = 0;
+    __imp__sub_821501A0(ctx, base);
+    ctx.r3.u64 = 28;
+    ctx.f1.f64 = 1.0;
+    __imp__sub_821FCBD8(ctx, base);
+    Store32(screen, 3);
 }

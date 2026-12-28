@@ -93,6 +93,11 @@ namespace d3d12
         // and resolved surfaces are this many times wider and taller.
         uint32_t g_resScale = 1;
         uint64_t g_edramSize = kEdramBaseSize;
+        // EDRAM tiles (a power of two): 2048 like the console, or 4096 for very
+        // wide pictures. The game puts its picture's buffers one after another:
+        // at 2560x720 (32:9) they need 2944 tiles, and the last one would wrap
+        // around and wipe the top of the finished picture.
+        uint32_t g_edramTiles = 2048;
         // Pool for the scaled copies of resolved surfaces.
         constexpr uint64_t kScaledPoolBase = 48ull << 20; // x scale^2
         constexpr uint64_t kStagingSize = 64ull << 20;      // texture untiling
@@ -174,6 +179,7 @@ namespace d3d12
             bool tearing = false;      // present without waiting for vsync
             // Timing (microseconds, reset every report).
             double tPresent = 0, tWait = 0, tHash = 0, tDraw = 0, tResolve = 0, tTex = 0;
+            uint32_t newTextures = 0; // since the last frame (--verbose's list of slow frames)
             uint32_t hashedPages = 0;
         } g;
 
@@ -419,6 +425,26 @@ namespace d3d12
         uint32_t RingStart(uint32_t frame) { return kDescStatic + frame * kViewHalf; }
         void ResetViewCaches(); // tables of views cached in the ring (below)
 
+        // What the last draw set on the command list. Most draws share nearly
+        // all of it with the one before, and setting it again costs as much as
+        // the draw. A new command list starts with nothing set.
+        struct DrawState
+        {
+            bool set = false;
+            ID3D12PipelineState* pso = nullptr;
+            uint32_t texTable = 0;
+            D3D12_RECT scissor = {};
+            D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+            D3D12_INDEX_BUFFER_VIEW indices = {};
+        } g_drawState;
+
+        // Compute work shares only the pipeline slot with the draws.
+        void SetComputePipeline(ID3D12PipelineState* pso)
+        {
+            g.list->SetPipelineState(pso);
+            g_drawState.pso = nullptr;
+        }
+
         // Submits the open command list and waits for it; used when a per-frame
         // ring runs out of space in the middle of a frame.
         enum FlushReason { kFlushUpload, kFlushViews, kFlushSamplers, kFlushOther, kFlushReasons };
@@ -496,31 +522,41 @@ namespace d3d12
         // The size the game renders at (other aspect ratios, see aspect.cpp);
         // its HUD is still laid out for 1280x720.
         uint32_t g_renderW = 1280, g_renderH = 720;
-        // Render-to-texture copies this frame: (generation, start, end).
-        struct ResolveRange { uint64_t gen; uint32_t start, end; };
+        // Render-to-texture copies this frame: (generation, start, end), and
+        // the layout written: pitch, bytes per pixel and right edge.
+        struct ResolveRange { uint64_t gen; uint32_t start, end, pitch, bppLog2, right; };
         std::vector<ResolveRange> g_resolveRanges;
         uint64_t g_resolveGen = 0;
 
         uint8_t* PhysPtr(uint32_t p) { return g_base + mem::PHYSICAL_BASE + (p & 0x1FFFFFFF); }
 
+        typedef uint64_t Lanes __attribute__((vector_size(32)));
         uint64_t HashPage(const uint8_t* p)
         {
-            // Four independent lanes so the multiplies overlap (about twice
-            // as fast as two); the page is 512 64-bit words.
-            const uint64_t* q = reinterpret_cast<const uint64_t*>(p);
-            uint64_t a = 0x9E3779B97F4A7C15ull, b = 0xC2B2AE3D27D4EB4Full, c = 0x165667B19E3779F9ull, d = 0x27D4EB2F165667C5ull;
-            for (int i = 0; i < 512; i += 4)
-            {
-                a = (a ^ q[i]) * 0xFF51AFD7ED558CCDull;
-                b = (b ^ q[i + 1]) * 0xC4CEB9FE1A85EC53ull;
-                c = (c ^ q[i + 2]) * 0xFF51AFD7ED558CCDull;
-                d = (d ^ q[i + 3]) * 0xC4CEB9FE1A85EC53ull;
-                a ^= a >> 29;
-                b ^= b >> 31;
-                c ^= c >> 29;
-                d ^= d >> 31;
-            }
-            return a ^ (b * 0x94D049BB133111EBull) ^ (c * 0xBF58476D1CE4E5B9ull) ^ (d * 0x9E3779B97F4A7C15ull);
+            // Sixteen independent lanes, four to a vector. Every step can be
+            // undone, so a page that differs in one word always hashes
+            // differently in that word's lane.
+            constexpr uint64_t kMul = 0xED558CCDull; // odd; 32 bits make the multiply cheaper
+            Lanes h[4] = { { 0x9E3779B97F4A7C15ull, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, 0x27D4EB2F165667C5ull },
+                           { 0x85EBCA77C2B2AE63ull, 0xFF51AFD7ED558CCDull, 0xC4CEB9FE1A85EC53ull, 0x94D049BB133111EBull },
+                           { 0xBF58476D1CE4E5B9ull, 0xD6E8FEB86659FD93ull, 0xA0761D6478BD642Full, 0xE7037ED1A0B428DBull },
+                           { 0x8EBC6AF09C88C6E3ull, 0x589965CC75374CC3ull, 0x1D8E4E27C47D124Full, 0xEB44ACCAB455D165ull } };
+            for (uint32_t at = 0; at < 4096; at += sizeof(h))
+                for (uint32_t i = 0; i < 4; i++)
+                {
+                    Lanes v;
+                    memcpy(&v, p + at + i * sizeof(v), sizeof(v));
+                    v = (v ^ h[i]) * kMul;
+                    h[i] = v ^ (v >> 29);
+                }
+            uint64_t out = 0;
+            for (uint32_t i = 0; i < 4; i++)
+                for (uint32_t k = 0; k < 4; k++)
+                {
+                    out = (out ^ h[i][k]) * 0xFF51AFD7ED558CCDull;
+                    out ^= out >> 32;
+                }
+            return out;
         }
 
         // Cheap sample of a page, used for pages the GPU wrote (render-to-
@@ -721,9 +757,9 @@ namespace d3d12
             // Every shader sees the render resolution scale as a constant. The
             // host viewport spans min(8192 x S, 16384) pixels (the D3D12
             // limit), i.e. 2 / XE_NDC_K guest pixels.
-            char prelude[160];
-            snprintf(prelude, sizeof(prelude), "static const uint XE_RES_SCALE = %uu;\nstatic const float XE_NDC_K = %.9f;\n",
-                     g_resScale, 2.0 * g_resScale / double(std::min<uint32_t>(8192 * g_resScale, 16384)));
+            char prelude[256];
+            snprintf(prelude, sizeof(prelude), "static const uint XE_RES_SCALE = %uu;\nstatic const float XE_NDC_K = %.9f;\nstatic const uint XE_EDRAM_MASK = %uu;\n",
+                     g_resScale, 2.0 * g_resScale / double(std::min<uint32_t>(8192 * g_resScale, 16384)), g_edramTiles - 1);
             const std::string source = prelude + sourceIn;
             // Shader model 6 targets for DXC, 5.1 for fxc.
             std::string target = target51;
@@ -1369,6 +1405,19 @@ namespace d3d12
             return maxLevel + 1;
         }
         std::unordered_map<uint64_t, std::unique_ptr<Texture>> g_textures;
+
+        // Results of GetTexture for the fetch constants seen lately. One is
+        // good until the frame ends or a render-to-texture copy is made, which
+        // is as long as GetTexture itself would return the same without
+        // looking at the memory again. (Textures are only deleted between
+        // frames.)
+        struct RecentTexture
+        {
+            uint32_t fetch[6] = {};
+            uint64_t epoch = 0, gen = 0;
+            Texture* texture = nullptr;
+        };
+        RecentTexture g_recentTextures[256];
         struct Retired { ComPtr<ID3D12Resource> res; uint32_t srv; uint64_t frame; };
         std::vector<Retired> g_retired;
 
@@ -1591,7 +1640,10 @@ namespace d3d12
             uint64_t key = Fnv(key32, sizeof(key32));
             auto& slot = g_textures[key];
             if (!slot)
+            {
                 slot = std::make_unique<Texture>();
+                g.newTextures++;
+            }
             Texture& t = *slot;
             t.lastUse = g.frameNumber;
 
@@ -1766,7 +1818,7 @@ namespace d3d12
             // (base, pitch in blocks, origin in blocks, size in blocks.)
             SharedTo(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             g.list->SetComputeRootSignature(g.computeRoot.Get());
-            g.list->SetPipelineState(g.untilePso.Get());
+            SetComputePipeline(g.untilePso.Get());
             g.list->SetComputeRootDescriptorTable(1, ViewGpu(kDescEdramUav));
             auto upload = [&](uint32_t level, uint32_t srcBase, uint32_t srcPitch, uint32_t oxB, uint32_t oyB,
                               uint32_t cw, uint32_t chh, bool fromScaled, uint32_t slice = 0) -> bool {
@@ -1828,6 +1880,25 @@ namespace d3d12
             return &t;
         }
 
+        Texture* FindTexture(const xenos::xe_gpu_texture_fetch_t& f)
+        {
+            static_assert(sizeof(f) == sizeof(RecentTexture::fetch));
+            uint32_t words[6];
+            memcpy(words, &f, sizeof(words));
+            RecentTexture& r = g_recentTextures[((words[1] ^ words[2] ^ words[0]) * 0x9E3779B1u) >> 24];
+            if (r.epoch == g_epoch && r.gen == g_resolveGen && memcmp(r.fetch, words, sizeof(words)) == 0)
+                return r.texture;
+            Texture* t = GetTexture(f);
+            if (t) // (one that failed is tried again)
+            {
+                memcpy(r.fetch, words, sizeof(words));
+                r.epoch = g_epoch;
+                r.gen = g_resolveGen;
+                r.texture = t;
+            }
+            return t;
+        }
+
         // Samplers: each distinct one gets a permanent place in the
         // shader-visible heap (shaders index it), so nothing is rewritten while
         // the GPU may use it. Only if 2048 different ones were seen does the
@@ -1857,7 +1928,11 @@ namespace d3d12
         // Texture tables (32 views) already written to this frame's part of the
         // ring, by contents: consecutive draws usually share their textures.
         std::unordered_map<uint64_t, uint32_t> g_texTables;
-        void ResetViewCaches() { g_texTables.clear(); }
+        void ResetViewCaches()
+        {
+            g_texTables.clear();
+            g_drawState = {};
+        }
 
         uint32_t GetTexTable(uint64_t key, uint32_t mask, const uint32_t* srvs)
         {
@@ -2515,7 +2590,8 @@ namespace d3d12
         g.hwnd = static_cast<HWND>(hwnd);
         g.cacheDir = cacheDir;
         g_resScale = std::clamp<uint32_t>(settings::Get().renderScale, 1, 4);
-        g_edramSize = kEdramBaseSize * g_resScale * g_resScale;
+        g_edramTiles = settings::RenderAspect() * 720.0f > 1760.0f ? 4096 : 2048;
+        g_edramSize = kEdramBaseSize / 2048 * g_edramTiles * g_resScale * g_resScale;
         std::error_code ec;
         std::filesystem::create_directories(cacheDir, ec);
 
@@ -2937,7 +3013,7 @@ namespace d3d12
             auto f = regs.GetTextureFetch(i);
             if (f.type != xenos::FetchConstantType::kTexture)
                 continue;
-            Texture* t = GetTexture(f);
+            Texture* t = FindTexture(f);
             // A cube map only fits a slot sampled as one, and the other way round.
             if (t && t->cube != (((cubeMask >> i) & 1) != 0))
                 t = nullptr;
@@ -3308,29 +3384,55 @@ namespace d3d12
 
         // --- Record ---
         SharedTo(kSharedReadState);
-        g.list->SetGraphicsRootSignature(g.drawRoot.Get());
-        g.list->SetPipelineState(pso);
+        // Host pixels = guest pixels x the render resolution scale.
+        const float vpSize = float(std::min<uint32_t>(8192 * g_resScale, 16384));
+        DrawState& state = g_drawState;
+        const bool first = !state.set;
+        if (first)
+        {
+            g.list->SetGraphicsRootSignature(g.drawRoot.Get());
+            g.list->SetGraphicsRootConstantBufferView(kRootInterp, g_interp.buf->GetGPUVirtualAddress());
+            g.list->SetGraphicsRootDescriptorTable(kRootMemory, ViewGpu(kDescSharedSrv));
+            g.list->SetGraphicsRootDescriptorTable(kRootSamplers, g.samplerHeap->GetGPUDescriptorHandleForHeapStart());
+            D3D12_VIEWPORT vp = { 0.0f, 0.0f, vpSize, vpSize, 0.0f, 1.0f };
+            g.list->RSSetViewports(1, &vp);
+            state.set = true;
+        }
+        if (first || state.pso != pso)
+        {
+            g.list->SetPipelineState(pso);
+            state.pso = pso;
+        }
         g.list->SetGraphicsRootConstantBufferView(kRootSys, UploadGpu(sysOff));
         g.list->SetGraphicsRootConstantBufferView(kRootVsConsts, UploadGpu(vsOff));
         g.list->SetGraphicsRootConstantBufferView(kRootPsConsts, UploadGpu(psOff));
         g.list->SetGraphicsRootConstantBufferView(kRootMisc, UploadGpu(miscOff));
         g.list->SetGraphicsRootConstantBufferView(kRootVsPrev, UploadGpu(prevOff));
-        g.list->SetGraphicsRootConstantBufferView(kRootInterp, g_interp.buf->GetGPUVirtualAddress());
-        g.list->SetGraphicsRootDescriptorTable(kRootMemory, ViewGpu(kDescSharedSrv));
-        g.list->SetGraphicsRootDescriptorTable(kRootTextures, ViewGpu(texTable));
-        auto sh = g.samplerHeap->GetGPUDescriptorHandleForHeapStart();
-        g.list->SetGraphicsRootDescriptorTable(kRootSamplers, sh);
-        // Host pixels = guest pixels x the render resolution scale.
-        float vpSize = float(std::min<uint32_t>(8192 * g_resScale, 16384));
-        D3D12_VIEWPORT vp = { 0.0f, 0.0f, vpSize, vpSize, 0.0f, 1.0f };
+        if (first || state.texTable != texTable)
+        {
+            g.list->SetGraphicsRootDescriptorTable(kRootTextures, ViewGpu(texTable));
+            state.texTable = texTable;
+        }
         LONG S = LONG(g_resScale);
         D3D12_RECT sc = { sx0 * S, sy0 * S, std::min<LONG>(sx1 * S, LONG(vpSize)), std::min<LONG>(sy1 * S, LONG(vpSize)) };
-        g.list->RSSetViewports(1, &vp);
-        g.list->RSSetScissorRects(1, &sc);
-        g.list->IASetPrimitiveTopology(topo);
+        if (first || memcmp(&state.scissor, &sc, sizeof(sc)) != 0)
+        {
+            g.list->RSSetScissorRects(1, &sc);
+            state.scissor = sc;
+        }
+        if (first || state.topology != topo)
+        {
+            g.list->IASetPrimitiveTopology(topo);
+            state.topology = topo;
+        }
         if (indexed)
         {
-            g.list->IASetIndexBuffer(&ibv);
+            if (first || state.indices.BufferLocation != ibv.BufferLocation || state.indices.SizeInBytes != ibv.SizeInBytes ||
+                state.indices.Format != ibv.Format)
+            {
+                g.list->IASetIndexBuffer(&ibv);
+                state.indices = ibv;
+            }
             g.list->DrawIndexedInstanced(drawCount, 1, 0, 0, 0);
         }
         else
@@ -3543,10 +3645,10 @@ namespace d3d12
             const uint32_t S = g_resScale, th = 16 * S, ts = 1280 * S * S;
             if (!is64)
             {
-                uint32_t tile = (base + (ys / th) * pitchTiles + xs / (80 * S)) & 2047u;
+                uint32_t tile = (base + (ys / th) * pitchTiles + xs / (80 * S)) & (g_edramTiles - 1);
                 return tile * ts + (ys % th) * (80 * S) + xs % (80 * S);
             }
-            uint32_t tile = (base + (ys / th) * pitchTiles * 2u + xs / (40 * S)) & 2047u;
+            uint32_t tile = (base + (ys / th) * pitchTiles * 2u + xs / (40 * S)) & (g_edramTiles - 1);
             return tile * ts + ((ys % th) * (40 * S) + xs % (40 * S)) * 2u;
         };
         uint32_t minD = UINT32_MAX, maxD = 0;
@@ -3658,7 +3760,7 @@ namespace d3d12
             uint32_t destBytes = destInfo.copy_dest_array ? pitchA * heightA * (destInfo.copy_dest_slice + 1) << bppLog2 : pitchA * heightA << bppLog2;
             EnsureRange(destBase, destBytes, false);
             SharedTo(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            g.list->SetPipelineState(g.resolvePso.Get());
+            SetComputePipeline(g.resolvePso.Get());
             uint32_t rc[32] = {};
             rc[0] = uint32_t(x0); rc[1] = uint32_t(y0); rc[2] = uint32_t(x1 - x0); rc[3] = uint32_t(y1 - y0);
             rc[4] = srcBase; rc[5] = pitchTiles; rc[6] = srcFormat;
@@ -3671,11 +3773,21 @@ namespace d3d12
             float scale = std::ldexp(1.0f, destInfo.copy_dest_exp_bias);
             memcpy(&rc[16], &scale, 4);
             rc[17] = bppLog2;
+            // Wide pictures are drawn and copied in two halves. For 1680 pixels
+            // (21:9) each is 864 wide, but the surface is only 1696: what is
+            // past its right edge would land in the next row of tiles, as a
+            // black strip on the left. So a copy that goes on where another one
+            // ended stops at the edge.
+            if (!destInfo.copy_dest_array)
+                for (const ResolveRange& left : g_resolveRanges)
+                    if (left.pitch == pitchA && left.bppLog2 == bppLog2 && left.right < pitchA && left.right % 32 == 0 &&
+                        destBase == left.start + (left.right / 32) * (1024u << bppLog2))
+                        rc[2] = std::min(rc[2], pitchA - left.right);
             g.list->SetComputeRoot32BitConstants(0, 32, rc, 0);
-            g.list->Dispatch((uint32_t(x1 - x0) + 7) / 8, (uint32_t(y1 - y0) + 7) / 8, 1);
+            g.list->Dispatch((rc[2] + 7) / 8, (rc[3] + 7) / 8, 1);
             UavBarrier(g.shared.Get());
             MarkGpuWritten(destBase, destBytes);
-            g_resolveRanges.push_back({ ++g_resolveGen, destBase, destBase + destBytes });
+            g_resolveRanges.push_back({ ++g_resolveGen, destBase, destBase + destBytes, pitchA, bppLog2, uint32_t(x1) });
 
             // At a higher render resolution, also keep a full-resolution copy
             // (used instead of guest memory when the game samples it).
@@ -3686,7 +3798,7 @@ namespace d3d12
                                   : GetScaledSurface(destBase, pitchA, heightA, bppLog2, uint32_t(x1), uint32_t(y1), dx, dy);
                 if (sf)
                 {
-                    g.list->SetPipelineState(g.resolveScaledPso.Get());
+                    SetComputePipeline(g.resolveScaledPso.Get());
                     rc[20] = uint32_t(sf->poolOffset);
                     rc[21] = sf->pitch * g_resScale;
                     rc[22] = dx;
@@ -3707,7 +3819,7 @@ namespace d3d12
         }
 
         auto clear = [&](uint32_t base, bool is64, uint32_t lo, uint32_t hi) {
-            g.list->SetPipelineState(g.clearPso.Get());
+            SetComputePipeline(g.clearPso.Get());
             uint32_t rc[32] = {};
             rc[0] = (uint32_t(x0) << msaaX) * g_resScale; rc[1] = (uint32_t(y0) << msaaY) * g_resScale;
             rc[2] = (uint32_t(x1 - x0) << msaaX) * g_resScale; rc[3] = (uint32_t(y1 - y0) << msaaY) * g_resScale;
@@ -3890,6 +4002,25 @@ namespace d3d12
         }
         g.completedSeq = std::max(g.completedSeq, g.frameSeq[g.frame]);
         g.tWait += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - tw0).count();
+        if (g_verbose)
+        {
+            // Frames that took much longer than usual, and where the time went.
+            static auto last = std::chrono::steady_clock::now();
+            static double before[6] = {};
+            static size_t pipelines = 0;
+            const auto now = std::chrono::steady_clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(now - last).count();
+            const double sums[6] = { g.tDraw, g.tTex, g.tHash, g.tResolve, g.tPresent, g.tWait };
+            if (ms >= 60.0)
+                LOG("[slow frame] %.0f ms: draws %.1f (textures %.1f, %u new), memory checks %.1f, resolves %.1f, present %.1f, GPU wait %.1f, %zu new pipelines, %u flushes so far",
+                    ms, (sums[0] - before[0]) / 1000, (sums[1] - before[1]) / 1000, g.newTextures, (sums[2] - before[2]) / 1000,
+                    (sums[3] - before[3]) / 1000, (sums[4] - before[4]) / 1000, (sums[5] - before[5]) / 1000, g_pipelines.size() - pipelines, uint32_t(g.flushes));
+            last = now;
+            pipelines = g_pipelines.size();
+            g.newTextures = 0;
+            for (int i = 0; i < 6; i++)
+                before[i] = g.frameNumber % 300 == 0 ? 0.0 : sums[i]; // (cleared below)
+        }
         if (g.frameNumber % 300 == 0)
         {
             double n = 300.0;

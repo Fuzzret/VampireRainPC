@@ -283,7 +283,7 @@ int main(int argc, char** argv)
     xma::Init();
 
     vfs::Init(gameDir, dataDir);
-    saves::BackUp(vfs::DataDir());
+    saves::Start(vfs::DataDir());
     mods::Init(listFiles, recordSounds);
     InitGameFixes();
     StartTimeStampBundleThread();
