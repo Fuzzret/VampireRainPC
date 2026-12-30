@@ -14,6 +14,7 @@
 //   --record-sounds  start with sound recording on (F9 toggles it; see sound_mods.h)
 
 #include "achievements.h"
+#include "dlc.h"
 #include "kernel.h"
 #include "memory.h"
 #include "mods.h"
@@ -285,6 +286,7 @@ int main(int argc, char** argv)
     vfs::Init(gameDir, dataDir);
     saves::Start(vfs::DataDir());
     mods::Init(listFiles, recordSounds);
+    dlc::Install(mods::Root().parent_path() / "DLC", vfs::DataDir());
     InitGameFixes();
     StartTimeStampBundleThread();
 #ifdef _WIN32

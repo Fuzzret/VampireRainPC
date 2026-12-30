@@ -39,6 +39,8 @@ the executable on your computer.
   in the game window as you earn them, and are listed on the Achievements tab
   of the in-game menu (names, descriptions and pictures are read from your own
   copy of the game)
+- Downloadable content: the Xbox 360 bonus levels, from your own copies of the
+  packages (see [Downloadable content](#downloadable-content))
 - Mods: replacement textures, sounds and game files (models, levels and so
   on), and patches to the game's data and code (see [Mods](#mods))
 
@@ -193,6 +195,16 @@ change a value and Start plays.
 All of these can be changed on the Controls tab of the in-game menu (Esc). Display mode, window size,
 frame rate, vsync, anti-aliasing and controls change at once; render
 resolution, aspect ratio and player name the next time the game starts.
+
+### Downloadable content
+
+Vampire Rain had free bonus levels on Xbox Live. They aren't on the disc and
+aren't included here. If you have the package files (long names of letters and
+numbers, no extension), put them in a `DLC` folder next to `VampireRain.exe`
+and start the game. The levels are under **Downloads** in the main menu.
+
+The game unpacks them into `userdata\content\00000002`. To remove one, delete
+it both there and from `DLC`.
 
 ### Mods
 
