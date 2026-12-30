@@ -1,11 +1,17 @@
 // Loading replacement textures (mods\textures): .dds files directly, and
-// .png, .jpg and .bmp through the Windows Imaging Component.
+// .png, .jpg and .bmp through the Windows Imaging Component (elsewhere .png and
+// .bmp through SDL).
 #pragma once
-#ifdef _WIN32
+#if defined(_WIN32) || defined(VR_HAVE_VKD3D)
 #include <cstdint>
 #include <string>
 #include <vector>
+#ifdef _WIN32
 #include <dxgiformat.h>
+#else
+#include <vkd3d_windows.h>
+#include <vkd3d_dxgiformat.h>
+#endif
 
 namespace texfiles
 {

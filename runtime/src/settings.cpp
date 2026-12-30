@@ -24,6 +24,8 @@
 #include <chrono>
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+#elif defined(VR_HAVE_SDL)
+#include "linux/sdl_window.h"
 #endif
 
 namespace settings
@@ -61,6 +63,13 @@ namespace settings
             {
                 w = float(GetSystemMetrics(SM_CXSCREEN));
                 h = float(GetSystemMetrics(SM_CYSCREEN));
+            }
+#elif defined(VR_HAVE_SDL)
+            uint32_t dw, dh;
+            if (g_settings.displayMode == DisplayMode::Fullscreen && sdlwin::DisplaySize(dw, dh))
+            {
+                w = float(dw);
+                h = float(dh);
             }
 #endif
             return h > 0 ? std::clamp(w / h, 1.2f, 3.6f) : 16.0f / 9.0f;
@@ -292,6 +301,26 @@ namespace settings
         std::filesystem::remove(temp, ec);
     }
 
+    // Window sizes to offer: the common ones of each shape (4:3, 16:10 including
+    // the Steam Deck's 1280x800, 16:9, 21:9) and the given ones, as far as
+    // they fit in width x height, plus the size in use (it may come from an
+    // edited file or an older version).
+    static std::vector<std::pair<uint32_t, uint32_t>> SizesThatFit(std::set<std::pair<uint32_t, uint32_t>> modes, uint32_t width, uint32_t height)
+    {
+        modes.insert({ { 1024, 768 }, { 1280, 800 }, { 1440, 1080 }, { 1680, 1050 }, { 1920, 1200 },
+                       { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 },
+                       { 2560, 1080 }, { 3440, 1440 } });
+        if (g_settings.windowWidth && g_settings.windowHeight)
+            modes.insert({ g_settings.windowWidth, g_settings.windowHeight });
+        std::vector<std::pair<uint32_t, uint32_t>> out;
+        for (auto& m : modes)
+            if (m.first <= width && m.second <= height)
+                out.push_back(m);
+        if (out.empty())
+            out.push_back({ 1280, 720 });
+        return out;
+    }
+
 #ifdef _WIN32
     namespace
     {
@@ -328,11 +357,8 @@ namespace settings
 
     std::vector<std::pair<uint32_t, uint32_t>> WindowSizes()
     {
-        // Common sizes of each shape (4:3, 16:10 including the Steam Deck's 1280x800,
-        // 16:9, 21:9), plus the monitor's own modes.
-        std::set<std::pair<uint32_t, uint32_t>> modes = { { 1024, 768 }, { 1280, 800 }, { 1440, 1080 }, { 1680, 1050 }, { 1920, 1200 },
-                                                          { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 },
-                                                          { 2560, 1080 }, { 3440, 1440 } };
+        // The monitor's own modes.
+        std::set<std::pair<uint32_t, uint32_t>> modes;
         DEVMODEW dm = {};
         dm.dmSize = sizeof(dm);
         for (DWORD i = 0; EnumDisplaySettingsW(nullptr, i, &dm); i++)
@@ -341,16 +367,7 @@ namespace settings
         // Only sizes that fit on the desktop work as windows.
         RECT work;
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-        std::vector<std::pair<uint32_t, uint32_t>> out;
-        // The size in use too (it may come from an edited file or an older version).
-        if (g_settings.windowWidth && g_settings.windowHeight)
-            modes.insert({ g_settings.windowWidth, g_settings.windowHeight });
-        for (auto& m : modes)
-            if (m.first <= uint32_t(work.right - work.left) && m.second <= uint32_t(work.bottom - work.top))
-                out.push_back(m);
-        if (out.empty())
-            out.push_back({ 1280, 720 });
-        return out;
+        return SizesThatFit(std::move(modes), uint32_t(work.right - work.left), uint32_t(work.bottom - work.top));
     }
 
     namespace
@@ -1059,7 +1076,14 @@ namespace settings
         return r;
     }
 #else
-    std::vector<std::pair<uint32_t, uint32_t>> WindowSizes() { return { { 1280, 720 } }; }
+    std::vector<std::pair<uint32_t, uint32_t>> WindowSizes()
+    {
+        uint32_t w = 1280, h = 720;
+#ifdef VR_HAVE_SDL
+        sdlwin::DisplaySize(w, h);
+#endif
+        return SizesThatFit({ { w, h } }, w, h);
+    }
     bool RunLauncher() { return true; }
     MenuResult RunInGameMenu(void*) { return {}; }
 #endif

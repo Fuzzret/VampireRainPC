@@ -13,6 +13,10 @@
 /deps/
 /tools/build/
 /runtime/build/
+/tools/build-linux/
+/runtime/build-linux/
+/lib/
+/VampireRain
 /Play Vampire Rain.bat
 *.exe
 *.dll

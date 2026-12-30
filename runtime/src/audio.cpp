@@ -1,6 +1,7 @@
 // XAudio render driver: the game's audio library mixes 256-sample frames
 // (6 channels, big-endian float, one channel after another) and hands each to
-// XAudioSubmitRenderDriverFrame; we play them through XAudio2 (Windows).
+// XAudioSubmitRenderDriverFrame; we play them through XAudio2 (Windows) or SDL3
+// (elsewhere).
 //
 // Pacing: the game's callback is called once per frame of free space in the
 // output queue, so the game produces audio exactly as fast as it plays.
@@ -25,6 +26,8 @@
 #include <windows.h>
 #include <xaudio2.h>
 #pragma comment(lib, "xaudio2.lib")
+#elif defined(VR_HAVE_SDL)
+#include <SDL3/SDL.h>
 #endif
 
 namespace
@@ -41,6 +44,24 @@ namespace
     std::mutex g_slotMutex;
     std::condition_variable g_slotCv;
     uint32_t g_freeSlots = kQueuedFrames;
+
+    std::mutex g_voiceMutex; // Submit against CloseOutput and InitOutput
+    std::vector<float> g_buffers(size_t(kQueuedFrames) * kChannels * kFrameSamples);
+    uint32_t g_nextBuffer = 0;
+
+    // Planar big-endian -> interleaved little-endian.
+    void ConvertFrame(uint32_t guestSamples, float* out)
+    {
+        const uint8_t* in = g_base + guestSamples;
+        for (uint32_t s = 0; s < kFrameSamples; s++)
+            for (uint32_t c = 0; c < kChannels; c++)
+            {
+                uint32_t v;
+                memcpy(&v, in + (size_t(c) * kFrameSamples + s) * 4, 4);
+                v = __builtin_bswap32(v);
+                memcpy(&out[s * kChannels + c], &v, 4);
+            }
+    }
 
 #ifdef _WIN32
     struct VoiceCallback : IXAudio2VoiceCallback
@@ -65,9 +86,6 @@ namespace
     IXAudio2MasteringVoice* g_master = nullptr;
     IXAudio2SourceVoice* g_voice = nullptr;
     VoiceCallback g_voiceCallback;
-    std::vector<float> g_buffers(size_t(kQueuedFrames) * kChannels * kFrameSamples);
-    uint32_t g_nextBuffer = 0;
-    std::mutex g_voiceMutex; // Submit against CloseOutput and InitOutput
 
     // `quiet` for the repeated tries after the output stopped.
     bool InitOutput(bool quiet = false)
@@ -126,16 +144,7 @@ namespace
             return;
         float* out = &g_buffers[size_t(g_nextBuffer) * kChannels * kFrameSamples];
         g_nextBuffer = (g_nextBuffer + 1) % kQueuedFrames;
-        const uint8_t* in = g_base + guestSamples;
-        // Planar big-endian -> interleaved little-endian.
-        for (uint32_t s = 0; s < kFrameSamples; s++)
-            for (uint32_t c = 0; c < kChannels; c++)
-            {
-                uint32_t v;
-                memcpy(&v, in + (size_t(c) * kFrameSamples + s) * 4, 4);
-                v = __builtin_bswap32(v);
-                memcpy(&out[s * kChannels + c], &v, 4);
-            }
+        ConvertFrame(guestSamples, out);
         XAUDIO2_BUFFER b = {};
         b.AudioBytes = kChannels * kFrameSamples * 4;
         b.pAudioData = reinterpret_cast<const BYTE*>(out);
@@ -144,6 +153,76 @@ namespace
             std::lock_guard lock(g_slotMutex);
             g_freeSlots++; // never queued, so no OnBufferEnd for it
         }
+    }
+#elif defined(VR_HAVE_SDL)
+    SDL_AudioStream* g_stream = nullptr;
+    constexpr int kFrameBytes = int(kChannels * kFrameSamples * sizeof(float));
+    // Frames waiting in g_buffers; the oldest is g_queued before g_nextBuffer.
+    // Guarded by g_slotMutex.
+    uint32_t g_queued = 0;
+
+    // SDL's audio thread: hands over queued frames as the device needs them.
+    // With none waiting SDL plays silence.
+    void SDLCALL FeedStream(void*, SDL_AudioStream* stream, int needed, int)
+    {
+        while (needed > 0)
+        {
+            std::lock_guard lock(g_slotMutex);
+            if (!g_queued)
+                return;
+            uint32_t oldest = (g_nextBuffer + kQueuedFrames - g_queued) % kQueuedFrames;
+            SDL_PutAudioStreamData(stream, &g_buffers[size_t(oldest) * kChannels * kFrameSamples], kFrameBytes);
+            g_queued--;
+            g_freeSlots++;
+            g_slotCv.notify_one();
+            needed -= kFrameBytes;
+        }
+    }
+
+    bool InitOutput(bool quiet = false)
+    {
+        // Reference counted, so repeated tries are fine; never shut down.
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
+        {
+            if (!quiet) LOG("[audio] SDL audio unavailable (%s) - no sound", SDL_GetError());
+            return false;
+        }
+        // SDL's 5.1 order is the console's: FL FR FC LFE BL BR. It mixes down
+        // to what the device has, and follows the default device by itself.
+        SDL_AudioSpec spec = { SDL_AUDIO_F32LE, int(kChannels), int(kSampleRate) };
+        g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, FeedStream, nullptr);
+        if (!g_stream || !SDL_ResumeAudioStreamDevice(g_stream))
+        {
+            if (!quiet) LOG("[audio] no audio output device (%s) - no sound", SDL_GetError());
+            return false;
+        }
+        LOG("[audio] SDL output (%s): 48 kHz, 5.1", SDL_GetCurrentAudioDriver());
+        return true;
+    }
+
+    void CloseOutput()
+    {
+        std::lock_guard lock(g_voiceMutex);
+        if (g_stream)
+            SDL_DestroyAudioStream(g_stream); // waits for FeedStream
+        g_stream = nullptr;
+        std::lock_guard slots(g_slotMutex);
+        g_queued = 0;
+        g_freeSlots = kQueuedFrames;
+    }
+
+    void Submit(uint32_t guestSamples)
+    {
+        std::lock_guard voiceLock(g_voiceMutex);
+        if (!g_stream)
+            return;
+        // Not visible to FeedStream until g_queued counts it.
+        ConvertFrame(guestSamples, &g_buffers[size_t(g_nextBuffer) * kChannels * kFrameSamples]);
+        std::lock_guard lock(g_slotMutex);
+        if (g_queued == kQueuedFrames)
+            return;
+        g_nextBuffer = (g_nextBuffer + 1) % kQueuedFrames;
+        g_queued++;
     }
 #else
     bool InitOutput(bool = false) { return false; }

@@ -63,6 +63,7 @@ Without `--verbose` it holds startup, settings, warnings and errors only.
 | `src/video.cpp` + `src/gpu.cpp` | `Vd*` functions, the GPU command processor, vblank (60 Hz, 120 Hz in 60 fps logic mode) |
 | `src/d3d12/` | The Direct3D 12 renderer: draws, EDRAM emulation, textures, in-between frames, shader cache |
 | `src/d3d12/known_shaders.h` | The shaders and pipelines the game uses, as hashes and settings, built before play; made by `tools/known_shaders.py` |
+| `src/linux/` | Linux: the SDL window and input, Direct3D 12 through vkd3d-proton (`d3d12_port.*`), the shader compiler, and Windows names the shared code uses |
 | `src/raster.cpp` | Software renderer (slow; the fallback, and a reference for checking the other) |
 | `src/shader_translator.*` | Xbox 360 shader microcode to HLSL |
 | `src/logic_rate.*` | Experimental 60 fps game logic: vblank rate, the engine's time step, timing fixes held at their 60 fps values, and a finder that counts the game's reads of frame-rate values with data breakpoints |

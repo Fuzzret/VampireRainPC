@@ -18,6 +18,8 @@ bool g_verbose = false;
 
 #ifdef _WIN32
 extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void* hwnd, const char* text, const char* caption, unsigned type);
+#else
+#include <unistd.h>
 #endif
 
 namespace
@@ -86,6 +88,23 @@ void Log(const char* fmt, ...)
     }
 }
 
+#ifndef _WIN32
+// The message comes from a fresh copy of the program ("--show-error", see
+// main), as this one may be in any state. Safe in a signal handler.
+void ShowErrorAndLeave(const char* text)
+{
+    if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY"))
+        return;
+    char name[] = "VampireRain", option[] = "--show-error";
+    char* argv[] = { name, option, const_cast<char*>(text), nullptr };
+    if (vfork() == 0)
+    {
+        execve("/proc/self/exe", argv, environ);
+        _exit(1);
+    }
+}
+#endif
+
 void FatalExit(const char* fmt, ...)
 {
     char buf[2048];
@@ -100,6 +119,10 @@ void FatalExit(const char* fmt, ...)
     char text[2300];
     snprintf(text, sizeof(text), "%s\n\n(Details are in runtime.log.)", buf);
     MessageBoxA(nullptr, text, "Vampire Rain", 0x10 /* MB_ICONERROR */);
+#else
+    char text[2300];
+    snprintf(text, sizeof(text), "%s\n\n(Details are in runtime.log.)", buf);
+    ShowErrorAndLeave(text);
 #endif
     std::_Exit(1);
 }

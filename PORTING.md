@@ -1,10 +1,8 @@
 # Notes for native Linux and macOS ports
 
-There is no native build for either. Today Linux players use the Windows build
-under Proton (see the [README](README.md#steam-deck-and-linux)). These notes
-record what a port would have to do. They come from reading the code: **nothing
-here has been compiled or run on Linux or macOS**, apart from the relay
-(`runtime/tools/relay`).
+Linux (x86-64) has a native build, made with `build.sh`; its own code is in
+`runtime/src/linux`. macOS has none: those notes come from reading the code, and
+**nothing here has been compiled or run on macOS**.
 
 ## What should carry over
 
@@ -20,36 +18,23 @@ here has been compiled or run on Linux or macOS**, apart from the relay
   `presenter.cpp` saves frames as `.ppm` files, which is enough to see whether a
   first build works.
 
-## What is missing
+## How each part is done
 
-| Part | On Windows | What a port needs |
+| Part | On Windows | On Linux |
 |---|---|---|
-| Graphics | Direct3D 12 (`src/d3d12`, about 4,000 lines), using rasterizer ordered views for EDRAM | A second backend, most likely Vulkan with `VK_EXT_fragment_shader_interlock`. `shader_translator.cpp` emits HLSL, which DXC can compile to SPIR-V |
-| Window | Win32 (`presenter.cpp`) | SDL or similar |
-| Menu | Dear ImGui with its Win32 and DX12 backends (`overlay.cpp`) | The SDL and Vulkan backends; the menu's own input handling is Win32 too |
-| Launcher | Win32 dialogs (`settings.cpp`) | Leave it out; the in-game menu covers it |
-| Controller, keyboard, mouse | XInput and raw input (`input.cpp`) | SDL. Key bindings are saved as Windows virtual-key codes, so keep those numbers and map to them |
-| Game audio | XAudio2 (`audio.cpp`) | SDL or another output; off Windows nothing plays today |
-| Voice chat | WASAPI and XAudio2 (`voice.cpp`) | Capture and playback; off Windows the functions report no headset |
-| Updates | WinHTTP (`updater.cpp`) | Off elsewhere already |
-| Replacement textures | WIC (`d3d12/texture_files.cpp`) | A PNG/DDS loader |
-| Setup program, `build.ps1` | Windows only | A shell script doing the same steps |
-| 60 fps finder, `camtrace` | x86 debug registers through the Windows API | Optional; the menu already says when reads can't be counted |
+| Graphics | Direct3D 12 (`src/d3d12`), using rasterizer ordered views for EDRAM | The same code on vkd3d-proton's native libraries, which need `VK_EXT_fragment_shader_interlock`. No DXGI: the swap chain comes from vkd3d-proton's own interface (`linux/d3d12_port.*`) |
+| Shader compiler | dxcompiler.dll or d3dcompiler_47 | libdxcompiler.so (`linux/dxc_port.cpp`) |
+| Window, controller, keyboard, mouse | Win32, XInput, raw input | SDL3 (`linux/sdl_window.*`). Key bindings are saved as Windows virtual-key codes everywhere |
+| Menu | Dear ImGui with its Win32 and DX12 backends | The same DX12 backend, and input from `linux/sdl_window.cpp` |
+| Launcher | Win32 dialogs (`settings.cpp`) | None; the in-game menu covers it |
+| Game audio, voice chat | XAudio2, WASAPI | SDL3 |
+| Replacement textures | WIC | SDL3 (PNG, BMP) and the shared DDS loader |
+| Updates, setup program | WinHTTP, `tools/setup` | None yet |
+| 60 fps finder, `camtrace` | x86 debug registers through the Windows API | None; the menu says when reads can't be counted |
 
-## Linux (x86-64)
-
-Start here: the processor is the same, so only the host layer changes.
-
-1. Get a headless build compiling with Clang. Expect errors: the non-Windows
-   branches have never been built, and code added since may lack them.
-2. Check `memory.cpp`. It reserves 4 GB with `mmap` and maps the 512 MB of
-   physical memory three times using `memfd_create`.
-3. Check waiting and timing. Windows uses `WaitOnAddress` for the GPU ring and
-   critical sections (`video.cpp`, `xboxkrnl.cpp`), and `timeBeginPeriod` for
-   fine sleeps.
-4. File names: the game comes from a case-insensitive disc. Check that `vfs.cpp`
-   finds every file on a case-sensitive file system.
-5. Then window, input, audio, and last the graphics backend.
+Without a display, or with `VR_SAVE_FRAMES` set, `presenter.cpp` saves frames as
+`.ppm` files. `VR_ALLOW_CPU_VULKAN=1` lets the renderer use a Vulkan driver that
+runs on the processor (Mesa's llvmpipe), which is slow but works for testing.
 
 ## macOS
 

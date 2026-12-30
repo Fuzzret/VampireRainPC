@@ -1,13 +1,17 @@
 // Replacement texture files: .dds read directly, other images (.png, .jpg,
-// .bmp) through the Windows Imaging Component.
-#ifdef _WIN32
+// .bmp) through the Windows Imaging Component, or SDL on Linux (no .jpg).
+#if defined(_WIN32) || defined(VR_HAVE_VKD3D)
 #include "texture_files.h"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#else
+#include <SDL3/SDL.h>
+#endif
 
 #include <algorithm>
 #include <cstring>
@@ -15,7 +19,9 @@
 #include <fstream>
 #include <iterator>
 
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+#endif
 
 namespace texfiles
 {
@@ -139,7 +145,21 @@ namespace texfiles
             return true;
         }
 
-        bool LoadWic(const std::wstring& path, Image& out, std::string& error)
+        // The full-size picture, as RGBA8.
+        void SetBase(Image& out, uint32_t w, uint32_t h)
+        {
+            out.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            out.width = w;
+            out.height = h;
+            out.levels.clear();
+            Image::Level base;
+            SetLevel(base, w, h, false, 4);
+            base.data.resize(size_t(base.rowBytes) * h);
+            out.levels.push_back(std::move(base));
+        }
+
+#ifdef _WIN32
+        bool DecodeImage(const std::wstring& path, Image& out, std::string& error)
         {
             static thread_local bool comReady = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) || true;
             (void)comReady;
@@ -161,19 +181,40 @@ namespace texfiles
                 error = "couldn't decode the image";
                 return false;
             }
-            out.format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            out.width = w;
-            out.height = h;
-            out.levels.clear();
-            Image::Level base;
-            SetLevel(base, w, h, false, 4);
-            base.data.resize(size_t(base.rowBytes) * h);
+            SetBase(out, w, h);
+            Image::Level& base = out.levels[0];
             if (FAILED(conv->CopyPixels(nullptr, base.rowBytes, UINT(base.data.size()), base.data.data())))
             {
                 error = "couldn't decode the image";
                 return false;
             }
-            out.levels.push_back(std::move(base));
+            return true;
+        }
+#else
+        bool DecodeImage(const std::wstring& path, Image& out, std::string& error)
+        {
+            SDL_Surface* file = SDL_LoadSurface(std::filesystem::path(path).string().c_str());
+            SDL_Surface* img = file ? SDL_ConvertSurface(file, SDL_PIXELFORMAT_RGBA32) : nullptr;
+            const bool ok = img && img->w > 0 && img->h > 0 && img->w <= 16384 && img->h <= 16384;
+            if (ok)
+            {
+                SetBase(out, uint32_t(img->w), uint32_t(img->h));
+                Image::Level& base = out.levels[0];
+                for (uint32_t y = 0; y < base.height; y++)
+                    memcpy(&base.data[size_t(y) * base.rowBytes], static_cast<const uint8_t*>(img->pixels) + size_t(y) * size_t(img->pitch), base.rowBytes);
+            }
+            else
+                error = "couldn't decode the image (use .dds, .png or .bmp)";
+            SDL_DestroySurface(img);
+            SDL_DestroySurface(file);
+            return ok;
+        }
+#endif
+
+        bool LoadPicture(const std::wstring& path, Image& out, std::string& error)
+        {
+            if (!DecodeImage(path, out, error))
+                return false;
             // Smaller levels: average 2x2 pixels.
             while (out.levels.back().width > 1 || out.levels.back().height > 1)
             {
@@ -215,7 +256,7 @@ namespace texfiles
             std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), {});
             return LoadDds(file, out, error);
         }
-        return LoadWic(path, out, error);
+        return LoadPicture(path, out, error);
     }
 }
 #endif
