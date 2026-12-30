@@ -29,10 +29,12 @@ namespace d3d12
 #include "../shader_translator.h"
 #include "hlsl_pixel.h"
 #include "hlsl_sources.h"
+#include "known_shaders.h"
 #include "texture_files.h"
 #include "../overlay.h"
 #include "../platform.h"
 #include "../logic_rate.h"
+#include "../vfs.h"
 
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/registers.h"
@@ -70,6 +72,7 @@ namespace d3d12
 #include <functional>
 #include <memory>
 #include <unordered_map>
+#include <string_view>
 #include <unordered_set>
 
 using Microsoft::WRL::ComPtr;
@@ -357,6 +360,96 @@ namespace d3d12
             g.list->ResourceBarrier(1, &b);
         }
 
+        // ------------------------------------------------------------------
+        // GPU profile (VR_GPU_PROFILE=1): a timestamp after every draw, copy and
+        // clear. Every 300 frames the log lists where one frame's time went.
+        // ------------------------------------------------------------------
+        namespace gpuprof
+        {
+            constexpr uint32_t kMax = 8192;
+            struct Mark { char kind; uint32_t surface, depth, control; uint64_t ps; uint32_t pixels; };
+            bool on = false;
+            ComPtr<ID3D12QueryHeap> heap[kFrames];
+            ComPtr<ID3D12Resource> readback[kFrames];
+            std::vector<Mark> marks[kFrames];
+
+            void Init()
+            {
+                if (!getenv("VR_GPU_PROFILE"))
+                    return;
+                D3D12_QUERY_HEAP_DESC d = { D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kMax, 0 };
+                D3D12_HEAP_PROPERTIES hp = {};
+                hp.Type = D3D12_HEAP_TYPE_READBACK;
+                D3D12_RESOURCE_DESC b = {};
+                b.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                b.Width = kMax * 8;
+                b.Height = b.DepthOrArraySize = b.MipLevels = 1;
+                b.SampleDesc.Count = 1;
+                b.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                on = true;
+                for (uint32_t i = 0; i < kFrames; i++)
+                    on = on && SUCCEEDED(g.device->CreateQueryHeap(&d, IID_PPV_ARGS(&heap[i]))) &&
+                         SUCCEEDED(g.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback[i])));
+            }
+            void Add(const Mark& m)
+            {
+                auto& v = marks[g.frame];
+                if (!on || v.size() + 1 >= kMax)
+                    return;
+                g.list->EndQuery(heap[g.frame].Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(v.size()));
+                v.push_back(m);
+            }
+            void Begin() { marks[g.frame].clear(); Add({ '0' }); }
+            void End()
+            {
+                Add({ 'e' });
+                if (on)
+                    g.list->ResolveQueryData(heap[g.frame].Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, UINT(marks[g.frame].size()), readback[g.frame].Get(), 0);
+            }
+            // The slot about to be reused: the GPU has finished it.
+            void Report()
+            {
+                auto& v = marks[g.frame];
+                if (!on || v.size() < 2 || g.frameNumber % 300 >= 1)
+                    return;
+                uint64_t freq = 1, *t = nullptr;
+                g.queue->GetTimestampFrequency(&freq);
+                if (FAILED(readback[g.frame]->Map(0, nullptr, reinterpret_cast<void**>(&t))))
+                    return;
+                auto ms = [&](size_t i) { return t[i] > t[i - 1] ? double(t[i] - t[i - 1]) * 1000.0 / double(freq) : 0.0; };
+                struct Sum { Mark m; double time = 0; uint32_t n = 0; };
+                std::vector<Sum> passes, shaders;
+                double total = 0;
+                for (size_t i = 1; i < v.size(); i++)
+                {
+                    const double d = ms(i);
+                    total += d;
+                    if (passes.empty() || passes.back().m.kind != v[i].kind || passes.back().m.surface != v[i].surface || passes.back().m.depth != v[i].depth)
+                        passes.push_back({ v[i] });
+                    passes.back().time += d;
+                    passes.back().n++;
+                    if (v[i].kind != 'd')
+                        continue;
+                    auto s = std::find_if(shaders.begin(), shaders.end(), [&](const Sum& x) { return x.m.ps == v[i].ps && x.m.control == v[i].control; });
+                    if (s == shaders.end())
+                        s = shaders.insert(shaders.end(), { v[i] });
+                    s->time += d;
+                    s->n++;
+                }
+                LOG("[gpu profile] %.2f ms, %zu steps", total, v.size() - 1);
+                for (auto& p : passes)
+                    if (p.time > total * 0.01)
+                        LOG("[gpu profile]   %c %6.2f ms %4u x  colour @%u pitch %u msaa %u%s, depth @%u", p.m.kind, p.time, p.n, p.m.surface & 0xFFF,
+                            (p.m.surface >> 12) & 0x3FFF, (p.m.surface >> 26) & 3, p.m.surface >> 28 ? "" : " (depth only)", p.m.depth);
+                std::sort(shaders.begin(), shaders.end(), [](const Sum& a, const Sum& b) { return a.time > b.time; });
+                for (size_t i = 0; i < shaders.size() && i < 14; i++)
+                    LOG("[gpu profile]   shader %016llx %6.2f ms %4u x  z %u write %u func %u stencil %u blend %u alpha test %u, primitive %u x%u", (unsigned long long)shaders[i].m.ps, shaders[i].time, shaders[i].n,
+                        (shaders[i].m.control >> 1) & 1, (shaders[i].m.control >> 2) & 1, (shaders[i].m.control >> 4) & 7, shaders[i].m.control & 1, (shaders[i].m.control >> 8) & 1, (shaders[i].m.control >> 9) & 1, shaders[i].m.pixels >> 24, shaders[i].m.pixels & 0xFFFFFF);
+                D3D12_RANGE none = {};
+                readback[g.frame]->Unmap(0, &none);
+            }
+        }
+
         constexpr D3D12_RESOURCE_STATES kSharedReadState =
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDEX_BUFFER;
         void SharedTo(D3D12_RESOURCE_STATES s)
@@ -431,6 +524,7 @@ namespace d3d12
         struct DrawState
         {
             bool set = false;
+            bool unordered = true; // the last draw had no ordering: a barrier must follow
             ID3D12PipelineState* pso = nullptr;
             uint32_t texTable = 0;
             D3D12_RECT scissor = {};
@@ -855,13 +949,32 @@ namespace d3d12
             ComPtr<ID3DBlob> blob;
             // 0 = not started, 1 = compiling in the background, 2 = ready, 3 = failed
             std::atomic<int> state{ 0 };
+            // Pixel shaders: the same without ordered memory access, which costs
+            // a quarter of the time of a full-screen draw. For draws that can't
+            // overlap themselves (one rectangle), between barriers.
+            bool unordered = false;
+            std::unique_ptr<GuestShader> plain;
+            uint64_t quadFrame = 0;             // for counting such draws per frame
+            uint32_t quads = 0, quadsBefore = 0;
         };
+        GuestShader& PlainVersion(GuestShader& sh)
+        {
+            if (!sh.plain)
+            {
+                sh.plain = std::make_unique<GuestShader>();
+                sh.plain->type = sh.type;
+                sh.plain->key = sh.key;
+                sh.plain->xlat = sh.xlat;
+                sh.plain->unordered = true;
+            }
+            return *sh.plain;
+        }
         std::unordered_map<uint64_t, std::unique_ptr<GuestShader>> g_shaders;
         GuestShader* g_vs = nullptr;
         GuestShader* g_ps = nullptr;
         GuestShader g_emptyPs; // used when a draw has no pixel shader (depth only)
 
-        std::string BuildSource(bool pixel, const xlat::TranslatedShader& t, bool mips = true)
+        std::string BuildSource(bool pixel, const xlat::TranslatedShader& t, bool mips = true, bool unordered = false)
         {
             std::string s;
             s += d3d12src::kDrawDecls;
@@ -882,6 +995,8 @@ namespace d3d12
             std::string tmpl = pixel ? d3d12src::kPixel : d3d12src::kVertex;
             size_t at = tmpl.find("XE_BODY");
             tmpl.replace(at, 7, t.body);
+            if (constexpr std::string_view kOrdered = "RasterizerOrderedByteAddressBuffer"; unordered)
+                tmpl.replace(tmpl.find(kOrdered), kOrdered.size(), "RWByteAddressBuffer");
             s += tmpl;
             return s;
         }
@@ -894,14 +1009,14 @@ namespace d3d12
                 sh.state = 3;
                 return;
             }
-            sh.blob = CompileHlsl(BuildSource(sh.type == 1, sh.xlat), "main", sh.type == 1 ? "ps_5_1" : "vs_5_1");
+            sh.blob = CompileHlsl(BuildSource(sh.type == 1, sh.xlat, true, sh.unordered), "main", sh.type == 1 ? "ps_5_1" : "vs_5_1");
             if (!sh.blob && sh.type == 1 && sh.xlat.textureFetchMask)
             {
                 // Mip selection uses screen-space derivatives inside the
                 // shader's control flow, which a compiler may refuse; fall
                 // back to always sampling the full-size level.
                 LOG("[d3d12] pixel shader %016llx: retrying without mip selection", (unsigned long long)sh.key);
-                sh.blob = CompileHlsl(BuildSource(true, sh.xlat, false), "main", "ps_5_1");
+                sh.blob = CompileHlsl(BuildSource(true, sh.xlat, false, sh.unordered), "main", "ps_5_1");
             }
             sh.state = sh.blob ? 2 : 3;
         }
@@ -959,7 +1074,8 @@ namespace d3d12
         {
             uint64_t vs, ps;
             uint32_t topology; // D3D12_PRIMITIVE_TOPOLOGY_TYPE
-            uint32_t rect, cull, frontCcw, cut;
+            uint32_t rect;     // bit 0: rectangle list, bit 1: the pixel shader's unordered version
+            uint32_t cull, frontCcw, cut;
             bool operator==(const PipelineKey& o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
         };
         struct PipelineKeyHash { size_t operator()(const PipelineKey& k) const { return size_t(Fnv(&k, sizeof(k))); } };
@@ -1028,6 +1144,7 @@ namespace d3d12
         {
             ComPtr<ID3D12PipelineState> pso;
             std::atomic<int> state{ 0 }; // 0 = being created, 2 = ready, 3 = failed
+            bool waited = false;         // a draw has waited for it (see DrawImpl)
         };
         std::unordered_map<PipelineKey, std::unique_ptr<PipelineEntry>, PipelineKeyHash> g_pipelines;
         std::atomic<uint32_t> g_psoPending{ 0 };
@@ -1139,7 +1256,7 @@ namespace d3d12
             d.pRootSignature = g.drawRoot.Get();
             d.VS = { vs.blob->GetBufferPointer(), vs.blob->GetBufferSize() };
             d.PS = { ps.blob->GetBufferPointer(), ps.blob->GetBufferSize() };
-            if (key.rect && g_rectGs)
+            if ((key.rect & 1) && g_rectGs)
             {
                 job->gs = g_rectGs;
                 d.GS = { g_rectGs->GetBufferPointer(), g_rectGs->GetBufferSize() };
@@ -1249,6 +1366,10 @@ namespace d3d12
         uint32_t bppLog2 = 0;
         uint64_t poolOffset = 0;
         uint64_t gen = 0;                  // g_resolveGen of the last write
+        // Stored row by row in this PC's byte order, so that it can be copied
+        // straight into a texture.
+        uint32_t rowBytes = 0;
+        uint32_t endian = 0;               // byte order of the copy in guest memory
     };
     static std::vector<ScaledSurface> g_scaledSurfaces;
     static uint64_t g_scaledPoolUsed = 0;
@@ -1291,7 +1412,8 @@ namespace d3d12
             break;
         }
         uint64_t bytes = uint64_t(pitch) * height << bppLog2;
-        uint64_t scaledBytes = (bytes * g_resScale * g_resScale + 255) & ~255ull;
+        const uint32_t rowBytes = ((pitch * g_resScale << bppLog2) + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+        uint64_t scaledBytes = (uint64_t(rowBytes) * height * g_resScale + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1) & ~uint64_t(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1);
         if (scaledBytes > g.scaledPoolSize)
             return nullptr;
         if (g_scaledPoolUsed + scaledBytes > g.scaledPoolSize)
@@ -1308,6 +1430,7 @@ namespace d3d12
         s.pitch = pitch;
         s.height = height;
         s.bppLog2 = bppLog2;
+        s.rowBytes = rowBytes;
         s.poolOffset = g_scaledPoolUsed;
         g_scaledPoolUsed += scaledBytes;
         g_scaledSurfaces.push_back(s);
@@ -1813,6 +1936,27 @@ namespace d3d12
             }
             Barrier(t.res.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
 
+            // A copy at the render resolution: one straight copy.
+            if (sf && sf->endian == uint32_t(f.endianness))
+            {
+                D3D12_TEXTURE_COPY_LOCATION dst = {}, src = {};
+                dst.pResource = t.res.Get();
+                dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                src.pResource = g.scaledPool.Get();
+                src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                src.PlacedFootprint.Offset = sf->poolOffset;
+                src.PlacedFootprint.Footprint = { hf.format, sf->pitch * scale, sf->height * scale, 1, sf->rowBytes };
+                const D3D12_BOX box = { ox * scale, oy * scale, 0, (ox + w) * scale, (oy + h) * scale, 1 };
+                Barrier(g.scaledPool.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                g.list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+                Barrier(g.scaledPool.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                Barrier(t.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                t.builtStamp = stamp;
+                t.ok = true;
+                gpuprof::Add({ 't', t.hostW, t.hostH });
+                return &t;
+            }
+
             // Untile one level into the staging buffer, then copy it into the
             // texture - in bands of rows if it doesn't fit at once.
             // (base, pitch in blocks, origin in blocks, size in blocks.)
@@ -1835,7 +1979,8 @@ namespace d3d12
                     uint32_t rows = std::min(bandRows, chh - row);
                     uint32_t rc[32] = {};
                     rc[0] = srcBase; rc[1] = srcPitch; rc[2] = cw; rc[3] = rows;
-                    rc[4] = hf.bpbLog2; rc[5] = f.tiled ? 1u : 0u; rc[6] = uint32_t(f.endianness); rc[7] = rowPitch;
+                    rc[4] = hf.bpbLog2; rc[5] = f.tiled && !fromScaled ? 1u : 0u; rc[7] = rowPitch;
+                    rc[6] = uint32_t(f.endianness) ^ (fromScaled ? sf->endian : 0u); // (swapping twice is one swap of the combined kind)
                     rc[8] = row; rc[9] = fromScaled ? 1u : 0u; rc[10] = oxB; rc[11] = oyB;
                     g.list->SetComputeRoot32BitConstants(0, 32, rc, 0);
                     g.list->Dispatch((cw + 7) / 8, (rows + 7) / 8, 1);
@@ -1857,7 +2002,7 @@ namespace d3d12
                 }
                 return true;
             };
-            bool uploaded = sf ? upload(0, uint32_t(sf->poolOffset), sf->pitch * scale, ox * scale, oy * scale, w * scale, h * scale, true)
+            bool uploaded = sf ? upload(0, uint32_t(sf->poolOffset), sf->rowBytes / bpb, ox * scale, oy * scale, w * scale, h * scale, true)
                                : upload(0, t.base, pitchBlocks, baseXBlocks, baseYBlocks, bw, bh, false);
             for (uint32_t face = 1; cube && uploaded && face < 6; face++)
                 uploaded = upload(0, t.base + face * faceStride, pitchBlocks, baseXBlocks, baseYBlocks, bw, bh, false, face);
@@ -1877,6 +2022,7 @@ namespace d3d12
             Barrier(t.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             t.builtStamp = stamp;
             t.ok = true;
+            gpuprof::Add({ 't', t.hostW, t.hostH });
             return &t;
         }
 
@@ -2007,7 +2153,9 @@ namespace d3d12
 
             // Draw: b0 system, b1 float consts (VS and PS each), b2 misc,
             // table { t0 shared, u0 EDRAM }, table { t1..t32 }, table { s0..s31 }.
-            D3D12_DESCRIPTOR_RANGE memRanges[2] = {};
+            // (u1: the EDRAM again, the view at kDescEdramUav.)
+            D3D12_DESCRIPTOR_RANGE memRanges[3] = {};
+            memRanges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 1, 0, kDescEdramUav };
             memRanges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0 };
             memRanges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 1 };
             // Textures: t1..t32 as 2D textures, and the same descriptors again as
@@ -2029,7 +2177,7 @@ namespace d3d12
             p[kRootMisc].Descriptor = { 2, 0 };
             p[kRootMisc].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
             p[kRootMemory].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-            p[kRootMemory].DescriptorTable = { 2, memRanges };
+            p[kRootMemory].DescriptorTable = { 3, memRanges };
             p[kRootMemory].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
             p[kRootTextures].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
             p[kRootTextures].DescriptorTable = { 2, texRanges };
@@ -2346,14 +2494,17 @@ namespace d3d12
                     for (uint32_t i = 0;; i++)
                     {
                         double elapsed = std::chrono::duration<double>(clock::now() - start).count();
-                        double t = (elapsed + (step > 0 ? step : unitTime)) / interval;
+                        double t = (elapsed + std::max(step, unitTime)) / interval;
                         bool newer;
                         {
                             std::lock_guard lock(ip.mutex);
                             newer = !ip.jobs.empty();
                         }
-                        // The next game frame is already waiting: finish with the real one.
-                        if (t > 0.97 || newer)
+                        // The next game frame is already waiting, or there isn't
+                        // time for another one after this: finish with the real
+                        // one. (Showing more than the graphics card can draw
+                        // would hold the game up and play it in slow motion.)
+                        if (t > 0.97 || newer || elapsed + 2.0 * unitTime > interval * 1.05)
                             t = 1.0;
                         auto u0 = clock::now();
                         done = PresentUnit(job, float(t));
@@ -2374,6 +2525,88 @@ namespace d3d12
             }
         }
 
+
+        // Adds the shaders and pipelines the game is known to use but this copy
+        // hasn't met yet (known_shaders.h). Their code comes from the game's
+        // own shader file: Xbox shader containers, big-endian, starting with
+        // 0x102A1100 (pixel) or 0x102A1101 (vertex), then the sizes of the
+        // two parts, and at +24 where the code's position in the second part
+        // and its size are.
+        void AddKnownShaders(std::vector<GuestShader*>& list, std::vector<std::vector<uint32_t>>& codes, std::vector<PipelineKey>& keys)
+        {
+            std::vector<uint8_t> d;
+            {
+                std::ifstream in(vfs::Resolve("game:\\pack\\common\\common.opb").host, std::ios::binary);
+                if (in)
+                    d.assign(std::istreambuf_iterator<char>(in), {});
+            }
+            auto word = [&](size_t at) { return uint32_t(d[at]) << 24 | uint32_t(d[at + 1]) << 16 | uint32_t(d[at + 2]) << 8 | d[at + 3]; };
+            std::unordered_map<uint64_t, std::vector<uint32_t>> vertex;
+            size_t added = 0;
+            auto add = [&](uint32_t type, std::vector<uint32_t> code) {
+                const uint64_t key = ShaderKey(type, code);
+                auto& slot = g_shaders[key];
+                if (slot)
+                    return;
+                slot = std::make_unique<GuestShader>();
+                slot->type = type;
+                slot->key = key;
+                slot->state = 1;
+                list.push_back(slot.get());
+                codes.push_back(std::move(code));
+                added++;
+            };
+            for (size_t o = 0; o + 28 <= d.size(); o += 4)
+            {
+                const uint32_t magic = word(o);
+                if (magic != 0x102A1100 && magic != 0x102A1101)
+                    continue;
+                const uint64_t first = word(o + 4), second = word(o + 8), table = word(o + 24);
+                if (table + 8 > first || o + first + second > d.size())
+                    continue;
+                const uint64_t at = word(o + size_t(table)), size = word(o + size_t(table) + 4);
+                if (!size || size % 4 || at + size > second)
+                    continue;
+                std::vector<uint32_t> code(size_t(size / 4));
+                for (size_t i = 0; i < code.size(); i++)
+                    code[i] = word(size_t(o + first + at) + i * 4);
+                if (magic == 0x102A1100)
+                    add(1, std::move(code));
+                else
+                    vertex.emplace(ShaderKey(0, code), std::move(code));
+            }
+            for (size_t i = 0; i + 3 <= std::size(known::kVertexShaders);)
+            {
+                const uint64_t base = known::kVertexShaders[i] | uint64_t(known::kVertexShaders[i + 1]) << 32;
+                const uint32_t n = known::kVertexShaders[i + 2];
+                const uint32_t* change = known::kVertexShaders + i + 3;
+                i += 3 + size_t(n) * 2;
+                auto it = vertex.find(base);
+                if (it == vertex.end())
+                    continue;
+                std::vector<uint32_t> code = it->second;
+                for (uint32_t c = 0; c < n; c++)
+                    if (change[c * 2] < code.size())
+                        code[change[c * 2]] = change[c * 2 + 1];
+                add(0, std::move(code));
+            }
+            for (const known::Pipeline& p : known::kPipelines)
+            {
+                PipelineKey k;
+                memset(&k, 0, sizeof(k)); // (compared and hashed with its padding)
+                k.vs = p.vs;
+                k.ps = p.ps;
+                k.topology = p.topology;
+                k.rect = p.rect;
+                k.cull = p.cull;
+                k.frontCcw = p.frontCcw;
+                k.cut = p.cut;
+                if (!g_manifestPipelines.count(Fnv(&k, sizeof(k))) && g_shaders.count(k.vs) && (!k.ps || g_shaders.count(k.ps)))
+                    keys.push_back(k);
+            }
+            if (added)
+                LOG("[d3d12] %zu shaders from the game's files added to the %zu met before", added, list.size() - added);
+        }
 
         // Builds every shader and pipeline listed from earlier runs (see
         // "Shader warm-up"), showing progress in the game window.
@@ -2423,8 +2656,13 @@ namespace d3d12
                 in.close();
                 TrimManifest(PipelineManifestPath(), good);
             }
+            AddKnownShaders(list, codes, keys);
             if (list.empty())
                 return;
+            std::unordered_set<uint64_t> plain; // pixel shaders also needed unordered
+            for (const PipelineKey& k : keys)
+                if (k.rect & 2)
+                    plain.insert(k.ps);
             unsigned threads = std::max(2u, std::thread::hardware_concurrency()) - 1;
             auto status = [](const wchar_t* what, size_t done, size_t total) {
                 wchar_t text[160];
@@ -2443,6 +2681,12 @@ namespace d3d12
                         sh.xlat = xlat::Translate(sh.type == 1 ? xlat::ShaderType::kPixel : xlat::ShaderType::kVertex, codes[j].data(),
                                                   uint32_t(codes[j].size()));
                         CompileNow(sh);
+                        if (sh.type == 1 && sh.xlat.ok && plain.count(sh.key))
+                        {
+                            GuestShader& p = PlainVersion(sh);
+                            p.state = 1;
+                            CompileNow(p);
+                        }
                         done++;
                     }
                 });
@@ -2469,6 +2713,12 @@ namespace d3d12
                         ps = it->second.get();
                 if (vs == g_shaders.end() || !ps || vs->second->state != 2 || ps->state != 2)
                     continue;
+                if (k.rect & 2)
+                {
+                    if (!ps->plain || ps->plain->state != 2)
+                        continue;
+                    ps = ps->plain.get();
+                }
                 GetPipeline(k, *vs->second, *ps);
                 made++;
             }
@@ -2782,6 +3032,7 @@ namespace d3d12
 
         SetHeaps();
         ScanModTextures();
+        gpuprof::Init();
         if (!InitInterp())
             return false;
         InitPipelineLibrary();
@@ -2826,6 +3077,15 @@ namespace d3d12
     // ----------------------------------------------------------------------
     // Draws
     // ----------------------------------------------------------------------
+    // What the early depth test may rely on (see DrawImpl). Reset each frame:
+    // its first use is after a barrier.
+    struct EarlyDepth
+    {
+        bool stale = true;
+        uint32_t target[4] = {}, colour[4] = {};
+    };
+    static EarlyDepth g_earlyDepth;
+
     static const char* DrawImpl(const RegisterFile& regs, uint32_t drawInitiator, uint32_t dmaBase, uint32_t dmaSize)
     {
         if (!g_active || !g_vs)
@@ -3025,6 +3285,8 @@ namespace d3d12
             {
                 float* size = reinterpret_cast<float*>(&sys[(43 + i) * 4]);
                 info[3] = t->fmt.flags;
+                if (!info[1] && !info[2] && !(info[3] & 1))
+                    info[3] |= info[0] == 0x688 ? 2u : info[0] == 0x60A ? 4u : 0u;
                 size[0] = t->replaced ? 1.0f : float(t->width * t->scale) / float(t->hostW);
                 size[1] = t->replaced ? 1.0f : float(t->height * t->scale) / float(t->hostH);
                 if (g_mods.dumping && !t->replaced && !t->cube && f.dimension == xenos::DataDimension::k2DOrStacked)
@@ -3101,6 +3363,34 @@ namespace d3d12
         sys[18] = rtFlags;
         auto depthInfo = regs.Get<reg::RB_DEPTH_INFO>();
         sys[19] = (depthUsed ? 1u : 0u) | (depthInfo.depth_format == xenos::DepthRenderTargetFormat::kD24FS8 ? 2u : 0u);
+        // Early depth test in the pixel shader: when a hidden pixel changes
+        // nothing at all (no stencil update), and while everything that writes
+        // this depth buffer moves it the same way. Anything else that writes it
+        // is followed by a barrier, so that the unordered read sees it.
+        {
+            const uint32_t dc = depthControl.value, func = (dc >> 4) & 7;
+            const int way = (func == 1 || func == 3) ? -1 : (func == 4 || func == 6) ? 1 : 0; // nearer = smaller / larger
+            const bool writes = depthUsed && ((dc & 6) == 6 || (dc & 1));
+            const bool stencilKept = !(dc & 1) || (!(dc & 0x80) && !((dc >> 11) & 7) && !((dc >> 17) & 7));
+            const bool early = depthUsed && (dc & 2) && way && stencilKept && !sys[16] && !ps->xlat.writesDepth;
+            EarlyDepth& e = g_earlyDepth;
+            const uint32_t target[4] = { depthInfo.value, sys[15], sys[16], uint32_t(way) };
+            if (early)
+            {
+                if (e.stale || memcmp(e.target, target, sizeof(target)) != 0)
+                {
+                    UavBarrier(g.edram.Get());
+                    e.stale = false;
+                    memcpy(e.target, target, sizeof(target));
+                }
+                sys[19] |= 4;
+            }
+            // Writes that go another way, or colour that may cover this memory.
+            if ((writes && (dc & 6) == 6 && (!way || memcmp(e.target, target, sizeof(target)) != 0)) ||
+                ((rtFlags & 0x100) && memcmp(e.colour, &sys[20], 16) != 0))
+                e.stale = true;
+            memcpy(e.colour, &sys[20], 16);
+        }
         for (int i = 0; i < 4; i++)
             sys[8 * 4 + i] = regs[XE_GPU_REG_RB_BLEND_RED + i];
         sys[36] = depthInfo.depth_base;
@@ -3199,7 +3489,7 @@ namespace d3d12
             // This draw's constants, as copyFloats uploads them below.
             uint32_t used = g_vs->xlat.floatConstCount;
             uint32_t first = std::min<uint32_t>(vsConst.base, 512);
-            uint32_t n = std::min<uint32_t>({ 256u, 512 - first, used });
+            uint32_t n = std::min<uint32_t>({ 256u, 512 - first, used, vsConst.size + 1u });
             const uint8_t* cur = reinterpret_cast<const uint8_t*>(&regs[XE_GPU_REG_SHADER_CONSTANT_000_X + 4 * first]);
             static std::vector<uint8_t> padded;
             if (n < used)
@@ -3293,7 +3583,7 @@ namespace d3d12
         // Only the constants the shader reads (everything if it indexes them).
         auto copyFloats = [&](const reg::SQ_VS_CONST& c, uint8_t* d, uint32_t used) {
             uint32_t first = std::min<uint32_t>(c.base, 512);
-            uint32_t n = std::min<uint32_t>({ 256u, 512 - first, used });
+            uint32_t n = std::min<uint32_t>({ 256u, 512 - first, used, c.size + 1u });
             memcpy(d, &regs[XE_GPU_REG_SHADER_CONSTANT_000_X + 4 * first], n * 16);
             if (n < used)
                 memset(d + n * 16, 0, (used - n) * 16);
@@ -3345,7 +3635,55 @@ namespace d3d12
                       : D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
         if (key.cut != D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED && topo == D3D_PRIMITIVE_TOPOLOGY_LINESTRIP)
             key.cut = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
-        ID3D12PipelineState* pso = GetPipeline(key, *g_vs, *ps);
+        // One rectangle over a good part of the picture: without ordering. (A
+        // shader used for many small ones, like the HUD's, isn't worth the
+        // barriers.)
+        ID3D12PipelineState* pso = nullptr;
+        bool unordered = false;
+        using Prim = xenos::PrimitiveType;
+        if (ps != &g_emptyPs && ((rect && count == 3) || (count == 4 && (init.prim_type == Prim::kTriangleStrip || init.prim_type == Prim::kTriangleFan ||
+                                                                       init.prim_type == Prim::kQuadList))))
+        {
+            if (ps->quadFrame != g.frameNumber)
+            {
+                ps->quadsBefore = ps->quadFrame + 1 == g.frameNumber ? ps->quads : 1000;
+                ps->quads = 0;
+                ps->quadFrame = g.frameNumber;
+            }
+            ps->quads++;
+            GuestShader& plain = PlainVersion(*ps);
+            constexpr uint32_t most = 200;
+            if (ps->quadsBefore <= most && EnsureCompiled(plain))
+            {
+                PipelineKey k = key;
+                k.rect |= 2;
+                pso = GetPipeline(k, *g_vs, plain);
+                unordered = pso != nullptr;
+            }
+        }
+        if (!pso)
+            pso = GetPipeline(key, *g_vs, *ps);
+        if (!pso)
+        {
+            // Better a slightly late frame than a missing object: wait for it
+            // a little, at most 40 ms in any one frame.
+            static uint64_t frame = 0;
+            static double waited = 0;
+            if (frame != g.frameNumber)
+            {
+                frame = g.frameNumber;
+                waited = 0;
+            }
+            const auto t0 = std::chrono::steady_clock::now();
+            auto ms = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+            PipelineEntry& e = *g_pipelines[key];
+            while (!e.waited && e.state.load(std::memory_order_acquire) == 0 && waited + ms() < 40.0)
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            e.waited = true; // once each: one that takes longer appears when it's ready
+            waited += ms();
+            if (e.state.load(std::memory_order_acquire) == 2)
+                pso = e.pso.Get();
+        }
         if (!pso)
             return "pipeline being created";
 
@@ -3383,6 +3721,9 @@ namespace d3d12
             return "empty scissor";
 
         // --- Record ---
+        if (unordered || g_drawState.unordered)
+            UavBarrier(g.edram.Get());
+        g_drawState.unordered = unordered;
         SharedTo(kSharedReadState);
         // Host pixels = guest pixels x the render resolution scale.
         const float vpSize = float(std::min<uint32_t>(8192 * g_resScale, 16384));
@@ -3437,6 +3778,9 @@ namespace d3d12
         }
         else
             g.list->DrawInstanced(drawCount, 1, 0, 0);
+        if (gpuprof::on)
+            gpuprof::Add({ 'd', sys[20] | (uint32_t(surfaceInfo.surface_pitch) << 12) | (uint32_t(surfaceInfo.msaa_samples) << 26) | ((rtFlags & 0x100) << 20), depthInfo.depth_base,
+                           (depthControl.value & 0x77) | ((rtFlags & 0xF0) ? 0x100u : 0u) | (sys[42] ? 0x200u : 0u) | (ps->xlat.usesKill ? 0x400u : 0u), ps->key, uint32_t(init.prim_type) << 24 | count });
         return "drawn";
     }
 
@@ -3800,7 +4144,8 @@ namespace d3d12
                 {
                     SetComputePipeline(g.resolveScaledPso.Get());
                     rc[20] = uint32_t(sf->poolOffset);
-                    rc[21] = sf->pitch * g_resScale;
+                    rc[21] = sf->rowBytes;
+                    sf->endian = rc[12];
                     rc[22] = dx;
                     rc[23] = dy;
                     // Clip to the surface (rc[2]/[3]: the size the kernel writes).
@@ -3850,6 +4195,7 @@ namespace d3d12
             clear(srcBase, src64, regs[XE_GPU_REG_RB_COLOR_CLEAR_LO], regs[XE_GPU_REG_RB_COLOR_CLEAR]);
         if (copyControl.depth_clear_enable)
             clear(depthInfo.depth_base, false, 0, regs[XE_GPU_REG_RB_DEPTH_CLEAR]);
+        gpuprof::Add({ 'r', uint32_t(x1), uint32_t(y1) });
     }
 
     // ----------------------------------------------------------------------
@@ -3860,6 +4206,7 @@ namespace d3d12
         if (!g_active)
             return;
         g_epoch++;
+        g_earlyDepth.stale = true;
         g_resolveRanges.clear();
         if (g_capturing)
         {
@@ -3902,6 +4249,7 @@ namespace d3d12
             // list must end with the states it started with, as it is executed
             // more than once.
             SharedTo(g_interp.frameStartShared);
+            gpuprof::End();
             if (front)
                 g.device->CopyDescriptorsSimple(1, ViewCpu(kDescPresent + g.frame), CpuView(front->srv), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             if (!Check(g.list->Close(), "Close"))
@@ -3955,6 +4303,7 @@ namespace d3d12
         }
         else
             RecordPresentBlit(g.list.Get(), false, 0, 0, 0, 1, 1, width, height);
+        gpuprof::End();
 
         if (!Check(g.list->Close(), "Close"))
         {
@@ -4050,9 +4399,11 @@ namespace d3d12
             g.hashedPages = 0;
             g.flushes = 0;
         }
+        gpuprof::Report();
         g.allocators[g.frame]->Reset();
         g.list = g.lists[g.frame];
         g.list->Reset(g.allocators[g.frame].Get(), nullptr);
+        gpuprof::Begin();
         SetHeaps();
         g.uploadUsed = 0;
         // This frame's part of the view ring was last used kFrames frames ago,

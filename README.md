@@ -17,6 +17,7 @@ the executable on your computer.
   renderer blends in-between frames from the last two game frames (this adds
   about one game frame of display delay)
 - Experimental 60 fps game logic (off by default; see below)
+- Optional frame rate counter (Esc, Settings, **Show frame rate**)
 - Direct3D 12 renderer: render resolution up to 4x (5120x2880), FXAA, mipmaps,
   vsync; windowed, borderless window or fullscreen (Alt+Enter switches)
 - Other screen shapes: 4:3, 16:10, 16:9, 21:9 and 32:9 (the view widens or
@@ -150,12 +151,12 @@ the game starts" in the menu, or start with `--launcher`.
 Saves, settings, earned achievements (`achievements.txt`) and the shader
 cache go in `userdata\`. If something goes
 wrong, `runtime.log` (and `runtime.prev.log`, from the run before) describe
-it; start with `--verbose` for a detailed log, or `--console` to watch it. The first time new
-effects appear, their shaders are compiled in the background, so an object may
-be missing for a moment. Every shader the game has used is remembered, and all
-of them are prepared at startup ("Preparing shaders"), so after that first
-encounter they never pop in - including after an update or a graphics driver
-change, which makes the startup take longer once.
+it; start with `--verbose` for a detailed log, or `--console` to watch it. The shaders
+the game is known to use are prepared before it starts ("Preparing shaders"),
+so objects don't pop in while they compile. That takes longer the first time,
+and once after an update, a graphics driver change or a new render resolution.
+If the game uses one that isn't on the list, an object may be missing for a
+moment; it is remembered and prepared from the next start on.
 
 Whenever your saves have changed, the game copies them at its next start to
 `userdata\save_backups\<date-time>\` and keeps the newest ten. To go back to
@@ -215,6 +216,17 @@ The game unpacks each package into `userdata\content\00000002`. If a level
 doesn't appear, `runtime.log` has a line starting with `[dlc]` that says why.
 To remove a level, delete its file from `DLC` and its folder and `.title` file
 from `userdata\content\00000002`. Updating the game keeps your DLC.
+
+How to finish them:
+
+- **VR Bonus Level 1** (Destroy the Nightwalkers): the red counter at the bottom
+  shows how many are left. Come up behind a Nightwalker unseen and press **B**
+  (C or Left Ctrl) when *Sneak Attack* appears. One that burns sets others
+  close by on fire. Four of the people are human: killing one ends the mission.
+- **VR Bonus Level 2** and **DL Trial 02** (Collect all items): the orange
+  marks on the radar show where to look. Not every mark has an item you need.
+  Press **B** when *Pick Up* appears. The level ends when the counter at the
+  bottom reaches 0.
 
 ### Mods
 

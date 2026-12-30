@@ -76,6 +76,14 @@ namespace xlat
                     cf.push_back(ins);
                 }
 
+                // Nearly every shader only jumps forward: written as nested ifs,
+                // which the compiler and the GPU handle far better than the
+                // general form below (a loop around a switch).
+                w.Line("bool xe_end = false;");
+                if (!EmitStructured(cf, 0, uint32_t(cf.size())))
+                {
+                w.out.clear();
+                w.indent = 1;
                 // fxc fails ("l-value expected") if the switch selector is
                 // assigned inside the switch, so the next address goes to xe_pn.
                 w.Line("uint xe_pc = 0u;");
@@ -103,6 +111,7 @@ namespace xlat
                 w.Line("xe_pc = xe_pn;");
                 w.indent--;
                 w.Line("}");
+                }
 
                 result.body = std::move(w.out);
                 result.ok = m_error.empty();
@@ -144,6 +153,89 @@ namespace xlat
                 return buf;
             }
 
+            // Writes control flow instructions [at, end) as straight code. False
+            // if they loop, call or jump in ways that nested ifs can't express.
+            bool EmitStructured(const std::vector<ucode::ControlFlowInstruction>& cf, uint32_t at, uint32_t end)
+            {
+                using Op = ucode::ControlFlowOpcode;
+                // After something that may have ended the shader: the rest only runs if it hasn't.
+                auto rest = [&](uint32_t from) {
+                    if (from >= end)
+                        return true;
+                    w.Line("if (!xe_end)");
+                    w.Line("{");
+                    w.indent++;
+                    bool ok = EmitStructured(cf, from, end);
+                    w.indent--;
+                    w.Line("}");
+                    return ok;
+                };
+                for (; at < end; at++)
+                {
+                    const ucode::ControlFlowInstruction& ins = cf[at];
+                    const Op op = ins.opcode();
+                    if (op == Op::kLoopStart || op == Op::kLoopEnd || op == Op::kCondCall || op == Op::kReturn)
+                        return false;
+                    if (op == Op::kCondJmp)
+                    {
+                        const auto& cj = ins.cond_jmp;
+                        const uint32_t target = cj.address();
+                        if (target == at + 1)
+                            continue;
+                        if (cj.is_unconditional() || target <= at || target > end)
+                            return false;
+                        std::string cond = cj.is_predicated() ? (cj.condition() ? "(xe_p)" : "(!xe_p)") : BoolCond(cj.bool_address(), cj.condition());
+                        w.Line("if (!%s)", cond.c_str());
+                        w.Line("{");
+                        w.indent++;
+                        const uint32_t endsBefore = m_ends;
+                        if (!EmitStructured(cf, at + 1, target))
+                            return false;
+                        w.indent--;
+                        w.Line("}");
+                        if (m_ends != endsBefore)
+                            return rest(target);
+                        at = target - 1;
+                        continue;
+                    }
+                    if (!ucode::IsControlFlowOpcodeExec(op))
+                        continue; // nop, alloc, mark_vs_fetch_done
+                    std::string cond = ExecCond(ins);
+                    if (!cond.empty())
+                    {
+                        w.Line("if %s", cond.c_str());
+                        w.Line("{");
+                        w.indent++;
+                    }
+                    EmitExecBody(ins.exec);
+                    const bool ends = ucode::DoesControlFlowOpcodeEndShader(op);
+                    if (ends)
+                    {
+                        w.Line("xe_end = true;");
+                        m_ends++;
+                    }
+                    if (!cond.empty())
+                    {
+                        w.indent--;
+                        w.Line("}");
+                    }
+                    if (ends)
+                        return cond.empty() ? true : rest(at + 1);
+                }
+                return true;
+            }
+
+            static std::string ExecCond(const ucode::ControlFlowInstruction& ins)
+            {
+                using Op = ucode::ControlFlowOpcode;
+                const Op op = ins.opcode();
+                if (op == Op::kCondExec || op == Op::kCondExecEnd || op == Op::kCondExecPredClean || op == Op::kCondExecPredCleanEnd)
+                    return BoolCond(ins.cond_exec.bool_address(), ins.cond_exec.condition());
+                if (op == Op::kCondExecPred || op == Op::kCondExecPredEnd)
+                    return ins.cond_exec_pred.condition() ? "(xe_p)" : "(!xe_p)";
+                return {};
+            }
+
             void EmitCf(const ucode::ControlFlowInstruction& ins, uint32_t index)
             {
                 using Op = ucode::ControlFlowOpcode;
@@ -159,11 +251,7 @@ namespace xlat
                 case Op::kCondExecPredClean:
                 case Op::kCondExecPredCleanEnd:
                 {
-                    std::string cond;
-                    if (op == Op::kCondExec || op == Op::kCondExecEnd || op == Op::kCondExecPredClean || op == Op::kCondExecPredCleanEnd)
-                        cond = BoolCond(ins.cond_exec.bool_address(), ins.cond_exec.condition());
-                    else if (op == Op::kCondExecPred || op == Op::kCondExecPredEnd)
-                        cond = ins.cond_exec_pred.condition() ? "(xe_p)" : "(!xe_p)";
+                    std::string cond = ExecCond(ins);
                     bool ends = ucode::DoesControlFlowOpcodeEndShader(op);
                     w.Line("xe_pn = %uu;", index + 1);
                     if (!cond.empty())
@@ -308,6 +396,8 @@ namespace xlat
             }
 
             // --- Registers ---------------------------------------------------
+            uint32_t m_ends = 0; // shader ends written so far (EmitStructured)
+
             std::string Temp(uint32_t reg, bool relative)
             {
                 char buf[64];

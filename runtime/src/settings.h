@@ -34,6 +34,9 @@ namespace settings
         // each draw's vertex shader constants (positions, camera, bones)
         // between the last two game frames. See d3d12_backend.cpp.
         uint32_t frameRate = 30;
+        // Frames shown per second (and the game's own rate) in a corner of the
+        // screen.
+        bool showFps = false;
         // Game logic rate: 30 (original) or 60 (experimental; see
         // logic_rate.h). logic60Fixes lists the guest addresses of timing
         // values held at their 60 fps counterparts in that mode, as
