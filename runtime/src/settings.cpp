@@ -120,6 +120,7 @@ namespace settings
             }
             else if (k == "field_of_view") g_settings.fieldOfView = std::clamp<uint32_t>(n, 100, 200);
             else if (k == "skip_logos") g_settings.skipLogos = n != 0;
+            else if (k == "show_fps") g_settings.showFps = n != 0;
             else if (k == "vsync") g_settings.vsync = n != 0;
             else if (k == "render_scale") g_settings.renderScale = std::clamp<uint32_t>(n, 1, 4);
 #ifdef VR_HAVE_IMGUI
@@ -232,6 +233,8 @@ namespace settings
           << "; 1 = go straight to the title screen when the game starts\n"
           << "skip_logos = " << (g_settings.skipLogos ? 1 : 0) << "\n"
           << "frame_rate = " << (g_settings.frameRate ? std::to_string(g_settings.frameRate) : std::string("unlimited")) << "\n"
+          << "; 1 = show the frames per second in the top left corner\n"
+          << "show_fps = " << (g_settings.showFps ? 1 : 0) << "\n"
           << "[game speed]\n"
           << "; 30 = original. 60 = experimental: the game runs its logic at 60 fps; some things may\n"
           << "; still run fast.\n"

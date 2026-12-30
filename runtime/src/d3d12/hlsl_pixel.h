@@ -7,6 +7,8 @@ namespace d3d12src
 {
     inline const char* kPixel = R"HLSL(
 RasterizerOrderedByteAddressBuffer xe_edram : register(u0);
+// The same memory without ordering, for the early depth test.
+RWByteAddressBuffer xe_edram_early : register(u1);
 
 struct XePSIn
 {
@@ -58,29 +60,29 @@ uint xe_stencil_op(uint op, uint s, uint ref)
     }
     return s;
 }
-float xe_blend_factor(uint f, uint c, float4 src, float4 dst, float4 k)
+// The factor for each colour channel, and in w the one for alpha.
+float4 xe_blend_factor(uint f, float4 src, float4 dst, float4 k)
 {
     switch (f)
     {
-    case 0u: return 0.0;
-    case 1u: return 1.0;
-    case 4u: return src[c];
-    case 5u: return 1.0 - src[c];
-    case 6u: return src.w;
-    case 7u: return 1.0 - src.w;
-    case 8u: return dst[c];
-    case 9u: return 1.0 - dst[c];
-    case 10u: return dst.w;
-    case 11u: return 1.0 - dst.w;
-    case 12u: return k[c];
-    case 13u: return 1.0 - k[c];
-    case 14u: return k.w;
-    case 15u: return 1.0 - k.w;
-    case 16u: return c == 3u ? 1.0 : min(src.w, 1.0 - dst.w);
+    case 1u: return float4(1.0, 1.0, 1.0, 1.0);
+    case 4u: return src;
+    case 5u: return 1.0 - src;
+    case 6u: return src.wwww;
+    case 7u: return 1.0 - src.wwww;
+    case 8u: return dst;
+    case 9u: return 1.0 - dst;
+    case 10u: return dst.wwww;
+    case 11u: return 1.0 - dst.wwww;
+    case 12u: return k;
+    case 13u: return 1.0 - k;
+    case 14u: return k.wwww;
+    case 15u: return 1.0 - k.wwww;
+    case 16u: return float4(min(src.w, 1.0 - dst.w).xxx, 1.0);
     }
-    return 0.0;
+    return float4(0.0, 0.0, 0.0, 0.0);
 }
-float xe_blend_op(uint op, float s, float d)
+float4 xe_blend_op(uint op, float4 s, float4 d)
 {
     switch (op)
     {
@@ -103,6 +105,19 @@ uint xe_float24(float f)
 
 void main(XePSIn input, bool front_face : SV_IsFrontFace)
 {
+    // Early depth test: skips the game's shader for pixels that are hidden.
+    // Only where depth moves one way (sys[4].w bit 2, see DrawImpl): this read
+    // isn't ordered with other draws, but it can only see an older value, which
+    // rejects less than the real test below, never more.
+    if ((xe_sys[4].w & 4u) != 0u)
+    {
+        uint ea = xe_edram_index(xe_sys[9].x, xe_sys[3].w, uint(input.pos.x), uint(input.pos.y), false) * 4u;
+        uint es = xe_edram_early.Load(ea) >> 8;
+        uint ed = (xe_sys[4].w & 2u) != 0u ? xe_float24(input.depth.x) : uint(saturate(input.depth.x) * 16777215.0 + 0.5);
+        if (!xe_compare((xe_sys[9].y >> 4) & 7u, ed, es))
+            discard;
+    }
+
     float4 r[XE_TEMPS];
     [unroll] for (uint ri = 0u; ri < XE_TEMPS; ri++) r[ri] = float4(0.0, 0.0, 0.0, 0.0);
     uint interp_count = min(xe_sys[3].y, XE_TEMPS);
@@ -155,6 +170,17 @@ XE_BODY
     uint4 dinfo = xe_sys[9];
     uint dctl = dinfo.y;
 
+    // Ordinary transparency (colour by source alpha, alpha kept) that would
+    // change an 8-bit pixel by less than half a step leaves it as it was: the
+    // see-through parts of rain, smoke and light cones, which cover the screen
+    // many times over.
+    [unroll] for (uint ti = 0u; ti < 4u; ti++)
+        if ((rt_flags & (17u << ti)) == (17u << ti) && xe_sys[7][ti] == 0x01000706u && xe_sys[6][ti] == 0u &&
+            abs(xe_o_c[ti].w) < 0.4999 / 255.0 && all(xe_o_c[ti].xyz == saturate(xe_o_c[ti].xyz)))
+            rt_flags &= ~(1u << ti);
+    if ((rt_flags & 15u) == 0u && (depth_flags & 1u) == 0u)
+        discard;
+
     for (uint sy = 0u; sy <= msaa_y; sy++)
     {
         for (uint sx = 0u; sx <= msaa_x; sx++)
@@ -200,6 +226,13 @@ XE_BODY
                 if ((rt_flags & (1u << i)) == 0u)
                     continue;
                 uint fmt = xe_sys[6][i];
+                // The usual case: a plain 8888 pixel, replaced whole.
+                [branch] if (fmt == 0u && (rt_flags & (16u << i)) == 0u && ((om.y >> (4u * i)) & 15u) == 15u)
+                {
+                    uint4 u8 = uint4(saturate(xe_o_c[i]) * 255.0 + 0.5);
+                    xe_edram.Store(xe_edram_index(xe_sys[5][i], pitch, xs, ys, false) * 4u, u8.x | (u8.y << 8) | (u8.z << 16) | (u8.w << 24));
+                    continue;
+                }
                 bool is64 = xe_rt_is64(fmt);
                 uint addr = xe_edram_index(xe_sys[5][i], pitch, xs, ys, is64) * 4u;
                 uint2 old = is64 ? xe_edram.Load2(addr) : uint2(xe_edram.Load(addr), 0u);
@@ -212,11 +245,15 @@ XE_BODY
                 {
                     uint b = xe_sys[7][i];
                     float4 k = asfloat(xe_sys[8]);
-                    [unroll] for (uint c = 0u; c < 3u; c++)
-                        res[c] = xe_blend_op((b >> 5) & 7u, src[c] * xe_blend_factor(b & 31u, c, src, dst, k),
-                                             dst[c] * xe_blend_factor((b >> 8) & 31u, c, src, dst, k));
-                    res.w = xe_blend_op((b >> 21) & 7u, src.w * xe_blend_factor((b >> 16) & 31u, 3u, src, dst, k),
-                                        dst.w * xe_blend_factor((b >> 24) & 31u, 3u, src, dst, k));
+                    float4 sc = src * xe_blend_factor(b & 31u, src, dst, k), dc = dst * xe_blend_factor((b >> 8) & 31u, src, dst, k);
+                    float4 sa = sc, da = dc;
+                    // Alpha usually blends like colour.
+                    [branch] if (((b >> 16) & 0x1FFFu) != (b & 0x1FFFu))
+                    {
+                        sa = src.wwww * xe_blend_factor((b >> 16) & 31u, src, dst, k).wwww;
+                        da = dst.wwww * xe_blend_factor((b >> 24) & 31u, src, dst, k).wwww;
+                    }
+                    res = float4(xe_blend_op((b >> 5) & 7u, sc, dc).xyz, xe_blend_op((b >> 21) & 7u, sa, da).w);
                 }
                 uint mask = (om.y >> (4u * i)) & 15u;
                 [unroll] for (uint c2 = 0u; c2 < 4u; c2++)
@@ -422,8 +459,7 @@ void resolve_main(uint3 id : SV_DispatchThreadID)
 }
 
 // Scaled copy into a surface of the scaled buffer: one thread per host pixel.
-// rc[5]: x = surface offset in the buffer (bytes), y = surface pitch (host
-// pixels, S x guest), z/w = position of this resolve's (0,0) in the surface
+// rc[5]: x = surface offset in the buffer (bytes), y = bytes per row, z/w = position of this resolve's (0,0) in the surface
 // (guest pixels).
 [numthreads(8, 8, 1)]
 void resolve_scaled_main(uint3 id : SV_DispatchThreadID)
@@ -433,8 +469,8 @@ void resolve_scaled_main(uint3 id : SV_DispatchThreadID)
     uint x = hx / XE_RES_SCALE, y = hy / XE_RES_SCALE;
     uint4 outv = xe_resolve_pixel(x, y, hx % XE_RES_SCALE, hy % XE_RES_SCALE);
     uint bpp_log2 = rc[4].y;
-    uint offset = xe_tiled2d(rc[5].z * XE_RES_SCALE + hx, rc[5].w * XE_RES_SCALE + hy, rc[5].y, bpp_log2);
-    xe_store_scaled(rc[5].x + offset, outv, bpp_log2, rc[3].x);
+    uint offset = (rc[5].w * XE_RES_SCALE + hy) * rc[5].y + ((rc[5].z * XE_RES_SCALE + hx) << bpp_log2);
+    xe_store_scaled(rc[5].x + offset, outv, bpp_log2, 0u);
 }
 
 [numthreads(8, 8, 1)]

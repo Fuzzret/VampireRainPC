@@ -17,7 +17,7 @@
 //   8  blend constant (float4)
 //   9  depth_base, RB_DEPTHCONTROL, RB_STENCILREFMASK, RB_STENCILREFMASK_BF
 //   10 alpha_func, alpha_ref (float bits), alpha_test, persp (unused)
-//   11..42 tex_info[32]: swizzle, sign bits (2 per component), exp_adjust (int), flags (bit0 BGR remap)
+//   11..42 tex_info[32]: swizzle, sign bits (2 per component), exp_adjust (int), flags (bit0 BGR remap, bit1 use as it is, bit2 only swap X and Z)
 //   43..74 tex_size[32]: uv scale x, uv scale y (guest size / host size), 1/width, 1/height (float)
 //   75..82 sampler[32]: index of each fetch slot's sampler in the sampler heap (4 per slot group)
 //   83 HUD fit: x flag (1 all vertices, 2 only flat ones with w = 1), y/z offset to the centred 1280x720 box (float), w window offset x (float)
@@ -215,8 +215,9 @@ float xe_half(uint h)
 
 float4 xe_C(int i)
 {
-    if (i < 0 || uint(i) > XE_CONST_SIZE) return float4(0.0, 0.0, 0.0, 0.0);
-    float4 c = xe_cf[uint(i) & 255u];
+    // (Constants past the size the game set are uploaded as zeros.)
+    if (i < 0 || i > 255) return float4(0.0, 0.0, 0.0, 0.0);
+    float4 c = xe_cf[uint(i)];
 #ifdef XE_INTERP
     // In-between frames (frame rates above 30): blend from this draw's
     // constants in the previous game frame (xe_cfp, the same values when the
@@ -224,7 +225,7 @@ float4 xe_C(int i)
     // frames.
     if (xe_interp.x < 1.0)
     {
-        float4 p = xe_cfp[uint(i) & 255u];
+        float4 p = xe_cfp[uint(i)];
         if (any(p != c)) c = lerp(p, c, xe_interp.x);
     }
 #endif
@@ -255,6 +256,9 @@ SamplerState xe_samp[2048] : register(s0);
 float4 xe_tfetch_finish(uint fc, float4 t)
 {
     uint4 info = xe_sys[11u + fc];
+    // Plain textures (nearly all): nothing to convert.
+    [branch] if ((info.w & 6u) != 0u)
+        return (info.w & 2u) != 0u ? t : t.zyxw;
     if ((info.w & 1u) != 0u) t = float4(t.z, t.y, t.x, t.w); // host BGR order -> data XYZ
     float d[4] = { t.x, t.y, t.z, t.w };
     [unroll] for (uint c = 0u; c < 4u; c++)

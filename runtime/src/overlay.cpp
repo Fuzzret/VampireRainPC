@@ -766,6 +766,9 @@ namespace overlay
                     Note("Otherwise the game plays in slow motion when this PC can't make 60.");
                 }
             }
+            Label("Show frame rate");
+            ImGui::Checkbox("##showfps", &st.showFps);
+            Note("Frames shown per second, and the game's own rate.");
             Label("Vertical sync");
             ImGui::Checkbox("##vsync", &st.vsync);
             Note("Prevents tearing.");
@@ -1244,6 +1247,55 @@ namespace overlay
             g_activeLastFrame = ImGui::IsAnyItemActive();
         }
 
+        // Frame rate counter: frames drawn in the last half second or more.
+        std::chrono::steady_clock::time_point g_fpsStart;
+        uint32_t g_fpsFrames = 0;
+        float g_fps = 0.0f, g_fpsWorst = 0.0f, g_fpsLongest = 0.0f;
+        std::chrono::steady_clock::time_point g_fpsLast;
+
+        void CountFrame(std::chrono::steady_clock::time_point now)
+        {
+            const float frame = std::chrono::duration<float>(now - g_fpsLast).count();
+            g_fpsLast = now;
+            if (frame > 1.0f) // first frame, or switched on again
+            {
+                g_fpsStart = now;
+                g_fpsFrames = 0;
+                g_fps = g_fpsLongest = 0.0f;
+                return;
+            }
+            g_fpsFrames++;
+            g_fpsLongest = std::max(g_fpsLongest, frame);
+            const float t = std::chrono::duration<float>(now - g_fpsStart).count();
+            if (t >= 0.5f)
+            {
+                g_fps = float(g_fpsFrames) / t;
+                g_fpsWorst = g_fpsLongest * 1000.0f;
+                g_fpsStart = now;
+                g_fpsFrames = 0;
+                g_fpsLongest = 0.0f;
+            }
+        }
+
+        // Top left, above the game's life bar.
+        void DrawFps()
+        {
+            if (g_fps <= 0.0f)
+                return;
+            char text[96];
+            const float game = logicrate::MeasuredGameFps();
+            if (game > 1.0f)
+                snprintf(text, sizeof(text), "%.0f FPS  (game %.0f, slowest %.0f ms)", g_fps, game, g_fpsWorst);
+            else
+                snprintf(text, sizeof(text), "%.0f FPS  (slowest %.0f ms)", g_fps, g_fpsWorst);
+            const float fs = ImGui::GetFontSize();
+            ImDrawList* dl = ImGui::GetForegroundDrawList();
+            const ImVec2 at(fs * 0.5f, fs * 0.25f), size = ImGui::CalcTextSize(text);
+            dl->AddRectFilled(ImVec2(at.x - fs * 0.3f, at.y - fs * 0.1f), ImVec2(at.x + size.x + fs * 0.3f, at.y + size.y + fs * 0.1f),
+                              IM_COL32(0, 0, 0, 130), fs * 0.2f);
+            dl->AddText(at, IM_COL32(150, 235, 130, 255), text);
+        }
+
         void DrawHint(float width, const std::string& update)
         {
             float fs = ImGui::GetFontSize();
@@ -1266,7 +1318,7 @@ namespace overlay
     {
         if (updater::TakeNotice())
             g_updateHint = true;
-        return g_ready && (g_open || g_hint || g_updateHint || g_toastActive || achievements::ToastWaiting());
+        return g_ready && (settings::Get().showFps || g_open || g_hint || g_updateHint || g_toastActive || achievements::ToastWaiting());
     }
 
     void Open()
@@ -1527,7 +1579,10 @@ namespace overlay
                 toastAlpha = std::clamp(std::min(t / kToastFadeIn, (kToastFadeIn + kToastHold + kToastFadeOut - t) / kToastFadeOut), 0.0f, 1.0f);
         }
 
-        if (!open && !hint && update.empty() && !g_toastActive)
+        const bool fps = settings::Get().showFps;
+        if (fps)
+            CountFrame(now);
+        if (!open && !hint && update.empty() && !g_toastActive && !fps)
             return;
 
         // Sizes and text follow the window (designed for 720p).
@@ -1555,6 +1610,8 @@ namespace overlay
             DrawMenu(float(width), float(height));
         else if (hint || !update.empty())
             DrawHint(float(width), update);
+        if (fps)
+            DrawFps();
         if (g_toastActive)
             DrawToast(float(width), float(height), toastAlpha);
         ImGui::Render();
