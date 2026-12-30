@@ -13,6 +13,10 @@ void CamTraceOnInput(uint32_t block, int16_t rx, int16_t ry);
 #define NOMINMAX
 #include <windows.h>
 #include <xinput.h>
+#define VR_HAVE_INPUT 1
+#elif defined(VR_HAVE_SDL)
+#include "linux/xinput_port.h"
+#define VR_HAVE_INPUT 1
 #endif
 
 #include <cstdlib>
@@ -57,7 +61,7 @@ namespace
 }
 
 // ===========================================================================
-// Input (XInput on Windows; no controller elsewhere)
+// Input (XInput on Windows, SDL behind the same calls on Linux)
 // ===========================================================================
 // XINPUT_GAMEPAD: be16 buttons, u8 lt, u8 rt, be16 lx, ly, rx, ry
 [[maybe_unused]] static void WriteGamepad(uint32_t p, uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly, int16_t rx, int16_t ry)
@@ -77,7 +81,7 @@ GUEST_IMPORT(XamInputGetState)
     uint32_t user = ARG32(0) & 0xFF, state = ARG32(2);
     if (user == 0xFF)
         user = 0;
-#ifdef _WIN32
+#ifdef VR_HAVE_INPUT
     XINPUT_STATE s{};
     int padIndex = input::PadForPlayer(user);
     bool pad = padIndex >= 0 && XInputGetState(DWORD(padIndex), &s) == ERROR_SUCCESS;
@@ -124,7 +128,7 @@ GUEST_IMPORT(XamInputGetCapabilities)
     uint32_t user = ARG32(0) & 0xFF, caps = ARG32(2);
     if (user == 0xFF)
         user = 0;
-#ifdef _WIN32
+#ifdef VR_HAVE_INPUT
     XINPUT_CAPABILITIES c{};
     int padIndex = input::PadForPlayer(user);
     if ((padIndex >= 0 && XInputGetCapabilities(DWORD(padIndex), 0, &c) == ERROR_SUCCESS) || (user == 0 && input::Enabled()))

@@ -1,7 +1,7 @@
 // In-game menu (see overlay.h).
 #include "overlay.h"
 
-#if defined(_WIN32) && defined(VR_HAVE_IMGUI)
+#ifdef VR_HAVE_IMGUI
 
 #include "achievements.h"
 #include "input.h"
@@ -25,6 +25,13 @@
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
+#include <filesystem>
+#include "linux/d3d12_port.h"
+#include "linux/sdl_window.h"
+#include "linux/vk_codes.h"
+#include "linux/xinput_port.h"
+#else
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -32,13 +39,16 @@
 #include <d3d12.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#endif
 
 #include "imgui.h"
 #include "imgui_internal.h" // RegisterUserTexture (achievement pictures)
 #include "imgui_impl_dx12.h"
+#ifdef _WIN32
 #include "imgui_impl_win32.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+#endif
 
 namespace overlay
 {
@@ -142,8 +152,12 @@ namespace overlay
 
         void Post(unsigned msg)
         {
+#ifdef _WIN32
             if (g_hwnd)
                 PostMessageW(g_hwnd, msg, 0, 0);
+#else
+            sdlwin::Post(msg);
+#endif
         }
 
         // The controller for menu navigation: player 1's pad, whichever
@@ -212,6 +226,8 @@ namespace overlay
         // ---- Key binding capture (window thread) ----
         // Same rules as the launcher's Controls window: Esc cancels,
         // Backspace/Delete clears, a key does only one thing.
+        void Bind(uint16_t vk); // 0xFFFF: cancel, 0xFFFE: clear
+#ifdef _WIN32
         bool CaptureMessage(UINT msg, WPARAM wp, LPARAM lp)
         {
             uint16_t vk = 0;
@@ -240,6 +256,13 @@ namespace overlay
             default:
                 return false;
             }
+            Bind(vk);
+            return true;
+        }
+#endif
+
+        void Bind(uint16_t vk)
+        {
             auto& keys = settings::Get().keys;
             int row = g_captureRow;
             if (vk == 0xFFFE)
@@ -253,7 +276,6 @@ namespace overlay
                 keys[row][g_captureSlot] = vk;
             }
             g_captureRow = -1;
-            return true;
         }
 
         // ---- Drawing helpers ----
@@ -293,13 +315,14 @@ namespace overlay
 
         // ---- Achievements ----
         // Decodes the achievement pictures (PNG, from the game's title
-        // resource) with the Windows Imaging Component into one texture of
+        // resource; Windows Imaging Component, SDL on Linux) into one texture of
         // 64x64 cells, which the DX12 backend uploads on the next frame.
         void BuildIcons()
         {
             std::vector<uint32_t> ids = achievements::ImageIds();
             if (ids.empty())
                 return;
+#ifdef _WIN32
             static thread_local bool comReady = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) || true;
             (void)comReady;
             using Microsoft::WRL::ComPtr;
@@ -309,6 +332,7 @@ namespace overlay
                 LOG("[menu] Windows Imaging Component unavailable; achievements show without pictures");
                 return;
             }
+#endif
             constexpr int kCell = 64, kColumns = 16;
             int columns = std::min<int>(int(ids.size()), kColumns), rows = (int(ids.size()) + kColumns - 1) / kColumns;
             auto* tex = IM_NEW(ImTextureData)();
@@ -319,6 +343,11 @@ namespace overlay
                 const std::vector<uint8_t>* png = achievements::Image(id);
                 if (!png)
                     continue;
+                std::vector<uint8_t> cell(size_t(kCell) * kCell * 4);
+#ifndef _WIN32
+                if (!sdlwin::DecodePng(*png, kCell, kCell, cell.data()))
+                    continue;
+#else
                 ComPtr<IWICStream> stream;
                 ComPtr<IWICBitmapDecoder> decoder;
                 ComPtr<IWICBitmapFrameDecode> frame;
@@ -338,14 +367,14 @@ namespace overlay
                         continue;
                     source = scaler.Get();
                 }
-                int x = (placed % kColumns) * kCell, y = (placed / kColumns) * kCell;
                 if (FAILED(wic->CreateFormatConverter(&conv)) ||
                     FAILED(conv->Initialize(source, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)))
                     continue;
-                // Rows of the cell are tex->GetPitch() apart in the texture.
-                std::vector<uint8_t> cell(size_t(kCell) * kCell * 4);
                 if (FAILED(conv->CopyPixels(nullptr, kCell * 4, UINT(cell.size()), cell.data())))
                     continue;
+#endif
+                // Rows of the cell are tex->GetPitch() apart in the texture.
+                int x = (placed % kColumns) * kCell, y = (placed / kColumns) * kCell;
                 for (int row = 0; row < kCell; row++)
                     memcpy(tex->GetPixelsAt(x, y + row), cell.data() + size_t(row) * kCell * 4, kCell * 4);
                 float tw = float(tex->Width), th = float(tex->Height);
@@ -454,7 +483,11 @@ namespace overlay
                     {
                         time_t t = time_t(a.unlockedAt);
                         tm local = {};
+#ifdef _WIN32
                         localtime_s(&local, &t);
+#else
+                        localtime_r(&t, &local);
+#endif
                         char date[64];
                         strftime(date, sizeof(date), "Unlocked %d %b %Y, %H:%M", &local);
                         ImGui::TextDisabled("%s", date);
@@ -854,11 +887,13 @@ namespace overlay
             else if (reportFailed)
                 ImGui::TextWrapped("Couldn't write the report. Send runtime.log from the game's folder instead.");
             else
-                ImGui::TextDisabled("Logs and settings in a zip, without your name or internet addresses. Nothing is sent.");
+                ImGui::TextDisabled("Logs and settings in one file, without your name or internet addresses. Nothing is sent.");
 
             ImGui::SeparatorText("Startup");
             ImGui::Checkbox("Skip the logos when the game starts", &st.skipLogos);
+#ifdef _WIN32
             ImGui::Checkbox("Open the settings window before the game starts", &st.showLauncher);
+#endif
         }
 
         // Updates (updater.h). Copies built from source have none.
@@ -1353,9 +1388,11 @@ namespace overlay
         ImGuiIO& io = ImGui::GetIO();
         io.ClearEventsQueue();
         io.ClearInputKeys();
+#ifdef _WIN32
         POINT p;
         if (GetCursorPos(&p) && ScreenToClient(g_hwnd, &p))
             io.AddMousePosEvent(float(p.x), float(p.y));
+#endif
         io.AddFocusEvent(true);
         input::SetMenuOpen(true);
         input::SetCapture(false); // show the cursor
@@ -1377,7 +1414,12 @@ namespace overlay
         }
         settings::Save();
         input::SetMenuOpen(false);
+#ifdef _WIN32
         input::SetCapture(GetForegroundWindow() == g_hwnd);
+#else
+        sdlwin::SetTextInput(false);
+        input::SetCapture(sdlwin::Focused());
+#endif
     }
 
     void OnEscape()
@@ -1403,6 +1445,79 @@ namespace overlay
         Close();
     }
 
+#ifndef _WIN32
+    namespace
+    {
+        std::string g_clipboard; // as it was at the last Ctrl+V
+
+        ImGuiKey ToImGuiKey(uint16_t vk)
+        {
+            if (vk >= 'A' && vk <= 'Z')
+                return ImGuiKey(ImGuiKey_A + (vk - 'A'));
+            if (vk >= '0' && vk <= '9')
+                return ImGuiKey(ImGuiKey_0 + (vk - '0'));
+            switch (vk)
+            {
+            case VK_TAB: return ImGuiKey_Tab;
+            case VK_LEFT: return ImGuiKey_LeftArrow;
+            case VK_RIGHT: return ImGuiKey_RightArrow;
+            case VK_UP: return ImGuiKey_UpArrow;
+            case VK_DOWN: return ImGuiKey_DownArrow;
+            case VK_PRIOR: return ImGuiKey_PageUp;
+            case VK_NEXT: return ImGuiKey_PageDown;
+            case VK_HOME: return ImGuiKey_Home;
+            case VK_END: return ImGuiKey_End;
+            case VK_INSERT: return ImGuiKey_Insert;
+            case VK_DELETE: return ImGuiKey_Delete;
+            case VK_BACK: return ImGuiKey_Backspace;
+            case VK_SPACE: return ImGuiKey_Space;
+            case VK_RETURN: return ImGuiKey_Enter;
+            case VK_ESCAPE: return ImGuiKey_Escape;
+            }
+            return ImGuiKey_None;
+        }
+    }
+
+    bool HandleInput(const InputEvent& e)
+    {
+        if (!g_open)
+            return false;
+        std::lock_guard lock(g_mutex);
+        const bool press = e.kind == InputEvent::Key || e.kind == InputEvent::Button;
+        if (g_captureRow >= 0 && press)
+        {
+            if (e.down && e.vk)
+                Bind(e.vk == VK_BACK || e.vk == VK_DELETE ? 0xFFFE : e.vk);
+            return true;
+        }
+        ImGuiIO& io = ImGui::GetIO();
+        switch (e.kind)
+        {
+        case InputEvent::Key:
+            io.AddKeyEvent(ImGuiMod_Ctrl, e.ctrl);
+            io.AddKeyEvent(ImGuiMod_Shift, e.shift);
+            io.AddKeyEvent(ImGuiMod_Alt, e.alt);
+            if (e.text)
+                g_clipboard = e.text;
+            if (ImGuiKey key = ToImGuiKey(e.vk); key != ImGuiKey_None)
+                io.AddKeyEvent(key, e.down);
+            break;
+        case InputEvent::Button:
+        {
+            const int button = e.vk == VK_LBUTTON ? 0 : e.vk == VK_RBUTTON ? 1 : e.vk == VK_MBUTTON ? 2 : e.vk == VK_XBUTTON1 ? 3 : 4;
+            io.AddMousePosEvent(e.x, e.y);
+            io.AddMouseButtonEvent(button, e.down);
+            break;
+        }
+        case InputEvent::Move: io.AddMousePosEvent(e.x, e.y); break;
+        case InputEvent::Wheel: io.AddMouseWheelEvent(e.x, e.y); break;
+        case InputEvent::Text: io.AddInputCharactersUTF8(e.text); break;
+        }
+        return true;
+    }
+
+    bool HandleMessage(void*, unsigned, uintptr_t, intptr_t) { return false; }
+#else
     bool HandleMessage(void* hwnd, unsigned msg, uintptr_t wp, intptr_t lp)
     {
         if (!g_open)
@@ -1426,6 +1541,7 @@ namespace overlay
         }
         return false;
     }
+#endif
 
     bool Init(void* hwnd, ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12DescriptorHeap* srvHeap,
               uint64_t srvCpu, uint64_t srvGpu, uint32_t srvIncrement, uint32_t srvCount, int rtvFormat)
@@ -1452,9 +1568,25 @@ namespace overlay
         // Windows' UI font, scaled with the window. Wine and Proton don't have
         // Segoe UI: Arial (Proton ships a look-alike) or Wine's own Tahoma
         // then, and ImGui's built-in font if none of them is there.
+        // On Linux, the usual interface fonts of the big distributions.
+        bool fontLoaded = false;
+#ifndef _WIN32
+        for (const char* path : { "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+                                  "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                                  "/usr/share/fonts/open-sans/OpenSans-Regular.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                                  "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                                  "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf", "/usr/share/fonts/liberation/LiberationSans-Regular.ttf" })
+        {
+            std::error_code ec;
+            if (std::filesystem::exists(path, ec) && io.Fonts->AddFontFromFileTTF(path, 18.0f))
+            {
+                fontLoaded = true;
+                break;
+            }
+        }
+#else
         wchar_t winDir[MAX_PATH] = {};
         GetWindowsDirectoryW(winDir, MAX_PATH);
-        bool fontLoaded = false;
         for (const wchar_t* name : { L"segoeui.ttf", L"arial.ttf", L"tahoma.ttf" })
         {
             char fontPath[MAX_PATH * 2] = {};
@@ -1465,6 +1597,7 @@ namespace overlay
                 break;
             }
         }
+#endif
         if (!fontLoaded)
             io.Fonts->AddFontDefault();
         ImGui::GetStyle().FontSizeBase = 18.0f;
@@ -1487,12 +1620,19 @@ namespace overlay
             style.Colors[c] = accentHi;
         g_baseStyle = style;
 
+#ifndef _WIN32
+        io.BackendPlatformName = "sdl_window";
+        ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
+        platform.Platform_GetClipboardTextFn = [](ImGuiContext*) { return g_clipboard.c_str(); };
+        platform.Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) { sdlwin::SetClipboard(text); };
+#else
         if (!ImGui_ImplWin32_Init(hwnd))
         {
             LOG("[menu] ImGui Win32 setup failed; Esc opens the settings window instead");
             ImGui::DestroyContext();
             return false;
         }
+#endif
         ImGui_ImplDX12_InitInfo info;
         info.Device = device;
         info.CommandQueue = queue;
@@ -1508,7 +1648,9 @@ namespace overlay
         if (!ImGui_ImplDX12_Init(&info))
         {
             LOG("[menu] ImGui D3D12 setup failed; Esc opens the settings window instead");
+#ifdef _WIN32
             ImGui_ImplWin32_Shutdown();
+#endif
             ImGui::DestroyContext();
             return false;
         }
@@ -1598,8 +1740,16 @@ namespace overlay
         }
 
         ImGui_ImplDX12_NewFrame();
-        ImGui_ImplWin32_NewFrame();
         ImGuiIO& io = ImGui::GetIO();
+#ifdef _WIN32
+        ImGui_ImplWin32_NewFrame();
+#else
+        {
+            static auto last = now;
+            io.DeltaTime = std::clamp(std::chrono::duration<float>(now - last).count(), 0.0001f, 0.25f);
+            last = now;
+        }
+#endif
         if (open)
             FeedGamepad(io);
         // Draw at the swap chain's size (the window's client area may have
@@ -1615,6 +1765,13 @@ namespace overlay
         if (g_toastActive)
             DrawToast(float(width), float(height), toastAlpha);
         ImGui::Render();
+#ifndef _WIN32
+        // Typing (and an on-screen keyboard, where there is one) only while a
+        // text box is in use.
+        static bool typing = false;
+        if (typing != (open && io.WantTextInput))
+            sdlwin::SetTextInput(typing = open && io.WantTextInput);
+#endif
         ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), list);
     }
 }
@@ -1630,7 +1787,8 @@ namespace overlay
     void Close() {}
     void OnEscape() {}
     bool HandleMessage(void*, unsigned, uintptr_t, intptr_t) { return false; }
-#ifdef _WIN32
+    bool HandleInput(const InputEvent&) { return false; }
+#if defined(_WIN32) || defined(VR_HAVE_VKD3D)
     bool Init(void*, ID3D12Device*, ID3D12CommandQueue*, ID3D12DescriptorHeap*, uint64_t, uint64_t, uint32_t, uint32_t, int) { return false; }
     void Render(ID3D12GraphicsCommandList*, uint32_t, uint32_t) {}
 #endif

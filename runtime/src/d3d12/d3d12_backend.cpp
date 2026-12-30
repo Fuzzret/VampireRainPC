@@ -3,7 +3,7 @@
 #include "../settings.h"
 #include "../gpu.h"
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(VR_HAVE_VKD3D)
 
 namespace d3d12
 {
@@ -26,6 +26,7 @@ namespace d3d12
 
 #include "../kernel.h"
 #include "../memory.h"
+#include "../thread.h"
 #include "../shader_translator.h"
 #include "hlsl_pixel.h"
 #include "hlsl_sources.h"
@@ -40,6 +41,10 @@ namespace d3d12
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/xenos.h"
 
+#ifndef _WIN32
+#include "../linux/d3d12_port.h"
+#include "../mods.h"
+#else
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -53,6 +58,7 @@ namespace d3d12
 #else
 #define XE_HAVE_DXC 0
 #endif
+#endif // _WIN32
 
 #include <algorithm>
 #include <array>
@@ -75,7 +81,9 @@ namespace d3d12
 #include <string_view>
 #include <unordered_set>
 
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+#endif
 using namespace xe::gpu;
 
 namespace d3d12
@@ -137,8 +145,12 @@ namespace d3d12
         {
             ComPtr<ID3D12Device> device;
             ComPtr<ID3D12CommandQueue> queue;
+#ifdef _WIN32
             ComPtr<IDXGIFactory4> factory;
             ComPtr<IDXGISwapChain3> swapChain;
+#else
+            std::unique_ptr<d3dport::SwapChain> swapChain;
+#endif
             HWND hwnd = nullptr;
             uint32_t swapW = 0, swapH = 0;
             ComPtr<ID3D12DescriptorHeap> rtvHeap;
@@ -178,7 +190,9 @@ namespace d3d12
             uint64_t scaledPoolSize = 0;
 
             std::string cacheDir;
+#ifdef _WIN32
             pD3DCompile compile = nullptr;
+#endif
             bool tearing = false;      // present without waiting for vsync
             // Timing (microseconds, reset every report).
             double tPresent = 0, tWait = 0, tHash = 0, tDraw = 0, tResolve = 0, tTex = 0;
@@ -823,6 +837,7 @@ namespace d3d12
         // Shader compiler: DXC (dxcompiler.dll + dxil.dll next to the exe,
         // copied from the Windows SDK by the build) when available - it is
         // much faster and more robust than the old fxc - otherwise fxc.
+#ifdef _WIN32
         typedef HRESULT(WINAPI* CreateBlobFn)(SIZE_T, ID3DBlob**);
         CreateBlobFn g_createBlob = nullptr;
 #if XE_HAVE_DXC
@@ -845,6 +860,10 @@ namespace d3d12
             return false;
 #endif
         }
+#else
+        using d3dport::MakeBlob;
+        bool UsingDxc() { return true; }
+#endif
 
         ComPtr<ID3DBlob> CompileHlsl(const std::string& sourceIn, const char* entry, const char* target51)
         {
@@ -880,6 +899,11 @@ namespace d3d12
             auto t0 = std::chrono::steady_clock::now();
             ComPtr<ID3DBlob> code;
             std::string errorText;
+#ifndef _WIN32
+            std::vector<uint8_t> compiled;
+            if (d3dport::CompileHlsl(source, entry, target.c_str(), compiled, errorText))
+                code = MakeBlob(compiled.data(), compiled.size());
+#else
 #if XE_HAVE_DXC
             if (UsingDxc())
             {
@@ -917,6 +941,7 @@ namespace d3d12
                 if (FAILED(hr))
                     code = nullptr;
             }
+#endif
             if (!code)
             {
                 LOG("[d3d12] shader compile failed (%s %s): %s", entry, target.c_str(), errorText.empty() ? "unknown error" : errorText.c_str());
@@ -1158,6 +1183,12 @@ namespace d3d12
 
         void InitPipelineLibrary()
         {
+#ifndef _WIN32
+            // vkd3d-proton keeps a cache of its own in the same folder.
+            // Loading from this one as well would build every pipeline here,
+            // one after another, instead of on all threads.
+            return;
+#endif
             ComPtr<ID3D12Device1> dev1;
             if (FAILED(g.device.As(&dev1)))
                 return;
@@ -1247,7 +1278,7 @@ namespace d3d12
             {
                 D3D12_GRAPHICS_PIPELINE_STATE_DESC d = {};
                 ComPtr<ID3DBlob> vs, ps, gs; // keep the bytecode alive
-                wchar_t name[96] = {};
+                WCHAR name[96] = {};
             };
             auto job = std::make_shared<Job>();
             job->vs = vs.blob;
@@ -1275,7 +1306,9 @@ namespace d3d12
             uint64_t h2 = Fnv(d.VS.pShaderBytecode, d.VS.BytecodeLength, Fnv(d.PS.pShaderBytecode, d.PS.BytecodeLength));
             if (d.GS.pShaderBytecode)
                 h2 = Fnv(d.GS.pShaderBytecode, d.GS.BytecodeLength, h2);
-            swprintf(job->name, 96, L"vr3_%016llx_%016llx", (unsigned long long)h1, (unsigned long long)h2);
+            char name[96];
+            snprintf(name, sizeof(name), "vr3_%016llx_%016llx", (unsigned long long)h1, (unsigned long long)h2);
+            std::copy(name, name + strlen(name), job->name);
 
             // Already in the cache: load it now (fast).
             if (g_psoLib)
@@ -1598,9 +1631,13 @@ namespace d3d12
 
         std::filesystem::path ExeDir()
         {
+#ifdef _WIN32
             wchar_t path[MAX_PATH] = {};
             GetModuleFileNameW(nullptr, path, MAX_PATH);
             return std::filesystem::path(path).parent_path();
+#else
+            return mods::Root().parent_path();
+#endif
         }
 
         void ScanModTextures()
@@ -2141,9 +2178,14 @@ namespace d3d12
         // ------------------------------------------------------------------
         bool CreateRootSignatures()
         {
-            auto serialize = [](const D3D12_ROOT_SIGNATURE_DESC& d, ComPtr<ID3D12RootSignature>& out, const char* name) {
+#ifdef _WIN32
+            auto& SerializeRootSignature = D3D12SerializeRootSignature;
+#else
+            using d3dport::SerializeRootSignature;
+#endif
+            auto serialize = [&](const D3D12_ROOT_SIGNATURE_DESC& d, ComPtr<ID3D12RootSignature>& out, const char* name) {
                 ComPtr<ID3DBlob> blob, err;
-                if (FAILED(D3D12SerializeRootSignature(&d, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)))
+                if (FAILED(SerializeRootSignature(&d, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)))
                 {
                     LOG("[d3d12] root signature %s: %s", name, err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
                     return false;
@@ -2453,7 +2495,7 @@ namespace d3d12
         {
             using clock = std::chrono::steady_clock;
             auto& ip = g_interp;
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL); // even frame pacing
+            RaiseThreadPriority(); // even frame pacing
             double interval = 1.0 / 30.0;   // between game frames (seconds), smoothed
             double unitTime = 1.0 / 120.0;  // how long one execution takes (unlimited), smoothed
             clock::time_point lastArrival{};
@@ -2802,6 +2844,9 @@ namespace d3d12
     // lists the default one first (the user's choice in Settings > Graphics,
     // where set); the others are tried after it, so a PC with an old or basic
     // GPU next to a capable one still gets the Direct3D 12 renderer.
+#ifndef _WIN32
+    static bool PickDevice() { return d3dport::PickDevice(g.device); }
+#else
     static bool PickDevice()
     {
         ComPtr<IDXGIAdapter1> adapter;
@@ -2835,6 +2880,8 @@ namespace d3d12
         return false;
     }
 
+#endif
+
     bool Init(void* hwnd, const std::string& cacheDir)
     {
         g.hwnd = static_cast<HWND>(hwnd);
@@ -2845,6 +2892,10 @@ namespace d3d12
         std::error_code ec;
         std::filesystem::create_directories(cacheDir, ec);
 
+#ifndef _WIN32
+        if (!d3dport::Load(cacheDir) || !d3dport::LoadCompiler())
+            return false;
+#else
         HMODULE compiler = LoadLibraryW(L"d3dcompiler_47.dll");
         if (!compiler || !(g.compile = reinterpret_cast<pD3DCompile>(GetProcAddress(compiler, "D3DCompile"))))
         {
@@ -2871,6 +2922,7 @@ namespace d3d12
         }
         if (!Check(CreateDXGIFactory1(IID_PPV_ARGS(&g.factory)), "CreateDXGIFactory1"))
             return false;
+#endif
         if (!PickDevice())
         {
             LOG("[d3d12] no GPU with Direct3D 12 and rasterizer ordered views; using the software renderer");
@@ -2890,6 +2942,9 @@ namespace d3d12
         GetClientRect(g.hwnd, &rc);
         g.swapW = std::max<uint32_t>(uint32_t(rc.right - rc.left), 64);
         g.swapH = std::max<uint32_t>(uint32_t(rc.bottom - rc.top), 64);
+#ifndef _WIN32
+        g.tearing = true;
+#else
         {
             ComPtr<IDXGIFactory5> f5;
             BOOL allow = FALSE;
@@ -2897,6 +2952,7 @@ namespace d3d12
                 SUCCEEDED(f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow, sizeof(allow))))
                 g.tearing = allow != FALSE;
         }
+#endif
         DXGI_SWAP_CHAIN_DESC1 sd = {};
         sd.Width = g.swapW;
         sd.Height = g.swapH;
@@ -2908,12 +2964,18 @@ namespace d3d12
         // The game paces itself with its own (emulated) vblank; presenting must
         // not also wait for the monitor or the command processor falls behind.
         sd.Flags = g.tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+#ifndef _WIN32
+        g.swapChain = d3dport::SwapChain::Create(g.queue.Get(), g.hwnd, sd);
+        if (!g.swapChain)
+            return false;
+#else
         ComPtr<IDXGISwapChain1> sc1;
         if (!Check(g.factory->CreateSwapChainForHwnd(g.queue.Get(), g.hwnd, &sd, nullptr, nullptr, &sc1), "CreateSwapChainForHwnd"))
             return false;
         g.factory->MakeWindowAssociation(g.hwnd, DXGI_MWA_NO_ALT_ENTER);
         if (!Check(sc1.As(&g.swapChain), "IDXGISwapChain3"))
             return false;
+#endif
 
         D3D12_DESCRIPTOR_HEAP_DESC hd = {};
         hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;

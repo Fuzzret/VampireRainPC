@@ -17,6 +17,13 @@
 #include <windows.h>
 #include <xinput.h>
 #include <thread>
+#define VR_HAVE_INPUT 1
+#elif defined(VR_HAVE_SDL)
+#include "linux/sdl_window.h"
+#include "linux/vk_codes.h"
+#include "linux/xinput_port.h"
+#include <thread>
+#define VR_HAVE_INPUT 1
 #endif
 
 namespace input
@@ -49,6 +56,8 @@ namespace input
         {
 #ifdef _WIN32
             return vk && (GetAsyncKeyState(vk) & 0x8000) != 0;
+#elif defined(VR_HAVE_SDL)
+            return vk && sdlwin::KeyDown(vk);
 #else
             (void)vk;
             return false;
@@ -59,6 +68,8 @@ namespace input
         {
 #ifdef _WIN32
             return g_hwnd && GetForegroundWindow() == HWND(g_hwnd);
+#elif defined(VR_HAVE_SDL)
+            return sdlwin::Focused();
 #else
             return false;
 #endif
@@ -72,7 +83,7 @@ namespace input
     {
         for (int i = 0; i < ActionCount; i++)
             k[i][0] = k[i][1] = 0;
-#ifdef _WIN32
+#ifdef VR_HAVE_INPUT
         auto set = [&](int a, uint16_t k0, uint16_t k1 = 0) { k[a][0] = k0; k[a][1] = k1; };
         set(A, VK_SPACE);
         set(B, 'C', VK_LCONTROL);
@@ -106,7 +117,7 @@ namespace input
         static thread_local char buf[64];
         if (!vk)
             return "";
-#ifdef _WIN32
+#ifdef VR_HAVE_INPUT
         switch (vk)
         {
         case VK_LBUTTON: return "Left mouse";
@@ -121,6 +132,8 @@ namespace input
         case VK_LMENU: return "Left Alt";
         case VK_RMENU: return "Right Alt";
         }
+#endif
+#ifdef _WIN32
         UINT scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
         LONG lp = LONG(scan << 16);
         switch (vk)
@@ -132,6 +145,12 @@ namespace input
         }
         if (GetKeyNameTextA(lp, buf, sizeof(buf)) > 0)
             return buf;
+#elif defined(VR_HAVE_SDL)
+        if (std::string name = sdlwin::KeyName(vk); !name.empty())
+        {
+            snprintf(buf, sizeof(buf), "%s", name.c_str());
+            return buf;
+        }
 #endif
         snprintf(buf, sizeof(buf), "Key %u", vk);
         return buf;
@@ -157,7 +176,7 @@ namespace input
         // (loading, cutscenes).
         void StartMenuChordWatcher()
         {
-#ifdef _WIN32
+#ifdef VR_HAVE_INPUT
             static std::once_flag once;
             std::call_once(once, [] {
                 std::thread([] {
@@ -170,7 +189,11 @@ namespace input
                         int16_t lx, ly, rx, ry;
                         bool both = ReadPad(b, lt, rt, lx, ly, rx, ry) && (b & kMenuChord) == kMenuChord;
                         if (both && !held && Focused() && !g_menuOpen)
+#ifdef _WIN32
                             PostMessageW(HWND(g_hwnd), kMsgPadMenu, 0, 0);
+#else
+                            sdlwin::Post(kMsgPadMenu);
+#endif
                         held = both;
                     }
                 }).detach();
@@ -202,7 +225,7 @@ namespace input
         // of on the game's threads.
         void StartPadWatcher()
         {
-#ifdef _WIN32
+#ifdef VR_HAVE_INPUT
             static std::once_flag once;
             std::call_once(once, [] {
                 auto scan = [] {
@@ -210,7 +233,7 @@ namespace input
                     for (int i = 0; i < 4; i++)
                     {
                         XINPUT_CAPABILITIES c;
-                        if (XInputGetCapabilities(DWORD(i), 0, &c) == ERROR_SUCCESS)
+                        if (XInputGetCapabilities(DWORD(i), 0, &c) == 0)
                             map[n++] = i;
                     }
                     for (int i = 0; i < 4; i++)
@@ -230,7 +253,7 @@ namespace input
 
         void SendVibration(int pad, uint16_t l, uint16_t r)
         {
-#ifdef _WIN32
+#ifdef VR_HAVE_INPUT
             XINPUT_VIBRATION v = { l, r };
             XInputSetState(DWORD(pad), &v);
 #else
@@ -252,10 +275,10 @@ namespace input
         buttons = 0;
         lt = rt = 0;
         lx = ly = rx = ry = 0;
-#ifdef _WIN32
+#ifdef VR_HAVE_INPUT
         int pad = PadForPlayer(0);
         XINPUT_STATE s{};
-        if (pad < 0 || XInputGetState(DWORD(pad), &s) != ERROR_SUCCESS)
+        if (pad < 0 || XInputGetState(DWORD(pad), &s) != 0)
             return false;
         buttons = s.Gamepad.wButtons;
         lt = s.Gamepad.bLeftTrigger;
@@ -349,12 +372,15 @@ namespace input
 
     void SetCapture(bool on)
     {
-#ifdef _WIN32
+#ifdef VR_HAVE_INPUT
         const auto& st = settings::Get();
         on = on && st.mouseLook && g_hwnd;
         if (on == g_captured)
             return;
         g_captured = on;
+#ifndef _WIN32
+        sdlwin::SetRelativeMouse(on);
+#else
         if (on)
         {
             RECT rc;
@@ -371,6 +397,7 @@ namespace input
             ClipCursor(nullptr);
             while (ShowCursor(TRUE) < 0) {}
         }
+#endif
         std::lock_guard lock(g_mouseMutex);
         g_mouseX = g_mouseY = 0;
         g_camX = g_camY = 0;

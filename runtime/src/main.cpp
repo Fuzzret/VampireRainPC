@@ -45,7 +45,12 @@
 #pragma comment(lib, "winmm.lib")
 #else
 #include <csignal>
+#include <cstring>
 #include <ucontext.h>
+#ifdef VR_HAVE_SDL
+#include <SDL3/SDL_messagebox.h>
+#endif
+void ShowErrorAndLeave(const char* text);
 #endif
 
 void OpenLogFile(const char* path);
@@ -139,7 +144,12 @@ static void TrapSignal(int, siginfo_t*, void* uctx)
 
 static void CrashHandler(int sig, siginfo_t* info, void* uctx)
 {
-    ReportCrash(sig == SIGSEGV ? "segfault" : "bus error", reinterpret_cast<uintptr_t>(info->si_addr), 0);
+    signal(sig, SIG_DFL); // a second one in here ends the program
+    const auto& regs = static_cast<ucontext_t*>(uctx)->uc_mcontext.gregs;
+    const char* what = sig != SIGSEGV ? "bus error" : (regs[REG_ERR] & 2) ? "write" : "read";
+    ReportCrash(what, reinterpret_cast<uintptr_t>(info->si_addr), uintptr_t(regs[REG_RIP]));
+    ShowErrorAndLeave("Vampire Rain has crashed.\n\nTo report it, start the game again, press Esc and choose\n"
+                      "Settings, Problems, Save a problem report. (The details are\nalso in runtime.log in the game folder.)");
     std::_Exit(3);
 }
 #endif
@@ -164,6 +174,10 @@ static void InstallCrashHandler()
 
 int main(int argc, char** argv)
 {
+#if !defined(_WIN32) && defined(VR_HAVE_SDL)
+    if (argc == 3 && !strcmp(argv[1], "--show-error"))
+        return SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Vampire Rain", argv[2], nullptr) ? 0 : 1;
+#endif
     platform::UseRealPixels(); // before any window or message box
     std::string gameDir = "Vampire Rain (USA, Europe)";
     std::string xexPath = "work/default_dec.xex";

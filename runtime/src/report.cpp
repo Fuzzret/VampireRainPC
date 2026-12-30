@@ -1,15 +1,6 @@
 // Problem reports (see report.h).
 #include "report.h"
 
-#ifndef _WIN32
-
-namespace report
-{
-    std::string Save() { return {}; }
-}
-
-#else
-
 #include "kernel.h"
 #include "net_tunnel.h"
 #include "settings.h"
@@ -17,16 +8,25 @@ namespace report
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <vector>
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <pwd.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
 
 namespace report
 {
@@ -84,6 +84,7 @@ namespace report
         std::string Blanked(std::string text)
         {
             const settings::Settings& st = settings::Get();
+#ifdef _WIN32
             if (const wchar_t* home = _wgetenv(L"USERPROFILE"))
             {
                 std::u8string u = fs::path(home).u8string();
@@ -94,6 +95,16 @@ namespace report
                         c = '/';
                 ReplaceAll(text, path, "%USERPROFILE%");
             }
+#else
+            // The home folder may appear under another path (/home is a link
+            // to /var/home on some systems), and drives are mounted under
+            // folders named after the user.
+            if (const char* home = getenv("HOME"); home && strlen(home) > 1)
+                ReplaceAll(text, home, "$HOME");
+            if (const passwd* pw = getpwuid(getuid()); pw && pw->pw_name && *pw->pw_name)
+                for (const char* parent : { "/home/", "/run/media/", "/media/" })
+                    ReplaceAll(text, std::string(parent) + pw->pw_name, (std::string(parent) + "(user)").c_str());
+#endif
             ReplaceAll(text, st.internetPassword, "(password)");
             // The log names each address in the list on its own, and a host
             // name might not look like an address.
@@ -144,26 +155,32 @@ namespace report
         const fs::path log = LogFilePath();
         fs::path previous = log;
         previous.replace_extension(L".prev.log");
-        std::vector<std::wstring> names;
+        std::vector<fs::path> names;
         for (const fs::path& from : { log, previous, fs::path(settings::FilePath()) })
             if (CopyBlanked(from, temp / from.filename()))
-                names.push_back(from.filename().wstring());
+                names.push_back(from.filename());
 
         char stamp[32];
         time_t now = time(nullptr);
         strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", localtime(&now));
-        const std::string folder = std::string("problem-report-") + stamp, zip = folder + ".zip";
+#ifdef _WIN32
+        const char* type = ".zip";
+#else
+        const char* type = ".tar.gz"; // there may be nothing that makes zips
+#endif
+        const std::string folder = std::string("problem-report-") + stamp, zip = folder + type;
         std::string saved;
         if (!names.empty())
         {
+#ifdef _WIN32
             // Windows' own tar writes zips. Run inside the temporary folder,
             // with plain names, so any game folder works.
             wchar_t system[MAX_PATH] = {};
             GetSystemDirectoryW(system, MAX_PATH);
             std::wstring tar = std::wstring(system) + L"\\tar.exe",
                          cmd = L"\"" + tar + L"\" -a -cf " + std::wstring(zip.begin(), zip.end());
-            for (const std::wstring& n : names)
-                cmd += L" \"" + n + L"\"";
+            for (const fs::path& n : names)
+                cmd += L" \"" + n.wstring() + L"\"";
             STARTUPINFOW si = { sizeof(si) };
             PROCESS_INFORMATION pi = {};
             if (CreateProcessW(tar.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, temp.c_str(), &si, &pi))
@@ -180,6 +197,21 @@ namespace report
                         saved = zip;
                 }
             }
+#else
+            std::vector<std::string> args = { "tar", "-czf", (dir / zip).string(), "-C", temp.string(), "--" };
+            for (const fs::path& n : names)
+                args.push_back(n.string());
+            std::vector<char*> argv;
+            for (std::string& a : args)
+                argv.push_back(a.data());
+            argv.push_back(nullptr);
+            pid_t pid;
+            int status = 1;
+            if (posix_spawnp(&pid, "tar", nullptr, nullptr, argv.data(), environ) == 0 && waitpid(pid, &status, 0) == pid && status == 0)
+                saved = zip;
+            else
+                fs::remove(dir / zip, ec);
+#endif
         }
         if (saved.empty() && !names.empty())
         {
@@ -196,10 +228,10 @@ namespace report
             return {};
         }
         LOG("[report] saved %s", saved.c_str());
+#ifdef _WIN32
         std::wstring select = L"/select,\"" + (dir / saved).wstring() + L"\"";
         ShellExecuteW(nullptr, L"open", L"explorer.exe", select.c_str(), nullptr, SW_SHOWNORMAL);
+#endif
         return saved;
     }
 }
-
-#endif

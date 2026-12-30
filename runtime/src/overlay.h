@@ -11,7 +11,7 @@
 #pragma once
 #include <cstdint>
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(VR_HAVE_VKD3D)
 struct ID3D12Device;
 struct ID3D12CommandQueue;
 struct ID3D12DescriptorHeap;
@@ -44,8 +44,19 @@ namespace overlay
     // Passes input to the menu while it is open. Returns true if the message
     // was used (the game window shouldn't handle it).
     bool HandleMessage(void* hwnd, unsigned msg, uintptr_t wp, intptr_t lp);
+    // The same on Linux (linux/sdl_window.cpp). Positions are window pixels.
+    struct InputEvent
+    {
+        enum Kind { Key, Button, Move, Wheel, Text } kind;
+        uint16_t vk = 0;             // Key, Button: virtual-key code
+        bool down = false;
+        bool ctrl = false, shift = false, alt = false;
+        float x = 0, y = 0;          // Move, Wheel
+        const char* text = nullptr;  // Text (UTF-8); Ctrl+V: the clipboard
+    };
+    bool HandleInput(const InputEvent& e);
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(VR_HAVE_VKD3D)
     // Renderer: called once the swap chain exists. `srvCpu`/`srvGpu` are the
     // first of `srvCount` free descriptors in the shader-visible heap.
     bool Init(void* hwnd, ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12DescriptorHeap* srvHeap,

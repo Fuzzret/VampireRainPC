@@ -71,7 +71,7 @@ The build tools and steps below are only for building from source.
 
 ## Requirements
 
-- Windows 10 or 11, 64-bit (or a Steam Deck or Linux PC through Proton, see
+- Windows 10 or 11, 64-bit (or a Steam Deck or Linux PC, see
   [Steam Deck and Linux](#steam-deck-and-linux))
 - A GPU with Direct3D 12 and rasterizer ordered views (most GPUs from 2015 on)
 - A CPU with AVX2 by default (run the builder with `-Arch x86-64-v2` for older CPUs)
@@ -452,9 +452,39 @@ and put `127.0.0.1:3078` as its address to join. The same settings are in
 
 ## Steam Deck and Linux
 
-There is no native Linux build (see [PORTING.md](PORTING.md) for what one would
-take). The Windows build runs through Proton (Steam's Wine), on a Steam Deck or
-a desktop Linux PC.
+There are two ways: the native build, which is new and experimental, and the
+Windows build through Proton (Steam's Wine).
+
+### Native Linux build
+
+So far this has only run on a virtual machine without a real graphics card. It
+needs a 64-bit Linux with Vulkan 1.3 and a driver with
+`VK_EXT_fragment_shader_interlock` (AMD and Intel: Mesa 23.2 or later; NVIDIA's
+own driver has it too).
+
+1. On the Linux PC, clone this repository or extract the Linux download from the
+   [releases](https://github.com/Fuzzret/VampireRainPC/releases) page, and put your
+   disc image in its folder.
+2. Run `./build.sh`. It says which packages are missing and how to install them
+   on Fedora. On Bazzite, run it in a container of the same Fedora version as the
+   system: `distrobox create -n vr -i fedora:$(rpm -E %fedora)`, then
+   `distrobox enter vr`.
+3. Start `./VampireRain`, outside the container. To play from Steam, add it with
+   Games > Add a Non-Steam Game.
+
+A game built on a newer system than the one it runs on doesn't start ("version
+`GLIBC_2.43' not found"). SteamOS is older than current Fedora: start it inside
+the container there, with `distrobox enter vr -- ./VampireRain`.
+
+Everything is in the same places as on Windows (`userdata`, `mods`,
+`runtime.log`), and saves can be copied between the two. Updates, the settings
+window before the game starts and `.jpg` texture mods are Windows only.
+
+The builder downloads and builds [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton)
+(Direct3D 12 on Vulkan), and downloads Microsoft's shader compiler. They end up
+in `lib/`, which has to stay next to `VampireRain`.
+
+### Windows build through Proton
 
 1. Build on a Windows PC as above.
 2. Copy these from the repository folder to the Deck, keeping them side by side
@@ -496,7 +526,7 @@ Things to test on a Deck (none of this has been tried on one yet):
 
 | Path | Contents |
 |---|---|
-| `build.ps1` | The builder |
+| `build.ps1`, `build.sh` | The builders for Windows and Linux |
 | `runtime/` | The PC runtime: Xbox 360 kernel and system functions, Direct3D 12 GPU emulation, audio, input, networking |
 | `config/` | XenonRecomp configuration for this game (function bounds, jump tables) |
 | `patches/` | Changes to XenonRecomp needed for this game |
@@ -511,5 +541,9 @@ Things to test on a Deck (none of this has been tried on one yet):
 - [Xenia](https://github.com/xenia-project/xenia): GPU register definitions
   and shader interpreter in `runtime/third_party/xenia` (BSD, see its LICENSE),
   and its FFmpeg fork with the XMA decoder (LGPL), downloaded at build time
+- Linux build only, downloaded at build time or installed:
+  [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) (LGPL),
+  [SDL](https://libsdl.org) (zlib) and Microsoft's
+  [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler)
 - Vampire Rain is © its respective owners. This project is not affiliated
   with or endorsed by them.

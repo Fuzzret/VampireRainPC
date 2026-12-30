@@ -135,6 +135,11 @@ endif()
 # ---------------------------------------------------------------------------
 file(GLOB RUNTIME_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/*.cpp")
 
+if(NOT WIN32)
+    file(GLOB LINUX_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/linux/*.cpp")
+    list(APPEND RUNTIME_SOURCES ${LINUX_SOURCES})
+endif()
+
 # GPU definitions and the shader interpreter, vendored from Xenia (BSD license,
 # see third_party/xenia/LICENSE).
 set(XENIA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/xenia")
@@ -190,7 +195,7 @@ if(WIN32 AND VR_OVERLAY AND EXISTS "${IMGUI_DIR}/imgui.cpp" AND EXISTS "${IMGUI_
     target_link_libraries(VampireRain PRIVATE imgui)
     target_compile_definitions(VampireRain PRIVATE VR_HAVE_IMGUI)
     message(STATUS "In-game menu: Dear ImGui from ${IMGUI_DIR}")
-else()
+elseif(WIN32)
     message(STATUS "In-game menu off (VR_OVERLAY=${VR_OVERLAY}, Dear ImGui at '${IMGUI_DIR}'); Esc opens the Windows dialogs")
 endif()
 
@@ -249,6 +254,39 @@ if(WIN32 AND NOT VR_SETUP_LIBS)
 elseif(NOT WIN32)
     find_package(Threads REQUIRED)
     target_link_libraries(VampireRain PRIVATE Threads::Threads)
+    # Window, keyboard, mouse, controllers and sound.
+    find_package(SDL3 CONFIG)
+    if(SDL3_FOUND)
+        target_link_libraries(VampireRain PRIVATE SDL3::SDL3)
+        target_compile_definitions(VampireRain PRIVATE VR_HAVE_SDL)
+    else()
+        message(WARNING "SDL3 not found (Fedora: SDL3-devel); building without a window, controls and sound")
+    endif()
+    # The Direct3D 12 renderer, on vkd3d-proton (built as native Linux
+    # libraries) and Microsoft's Linux build of DXC. Only their headers are
+    # needed here; the game loads the libraries from its own folder, or lib/ in it.
+    set(VKD3D_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../deps/vkd3d-proton" CACHE PATH "vkd3d-proton source folder, with its native build in build/")
+    set(DXC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../deps/dxc-linux" CACHE PATH "Microsoft's Linux release of DXC, unpacked")
+    find_path(VULKAN_HEADERS vulkan/vulkan.h)
+    if(SDL3_FOUND AND VULKAN_HEADERS AND EXISTS "${VKD3D_DIR}/build/include/vkd3d_d3d12.h" AND EXISTS "${DXC_DIR}/include/dxc/dxcapi.h")
+        target_include_directories(VampireRain SYSTEM PRIVATE "${VKD3D_DIR}/include" "${VKD3D_DIR}/build/include" "${DXC_DIR}/include" "${VULKAN_HEADERS}")
+        target_compile_definitions(VampireRain PRIVATE VR_HAVE_VKD3D NOMINMAX)
+        target_link_libraries(VampireRain PRIVATE ${CMAKE_DL_LIBS})
+        message(STATUS "Direct3D 12 renderer: vkd3d-proton from ${VKD3D_DIR}")
+        if(VR_OVERLAY AND EXISTS "${IMGUI_DIR}/imgui.cpp" AND EXISTS "${IMGUI_DIR}/backends/imgui_impl_dx12.cpp")
+            # Its Direct3D 12 backend is built by src/linux/imgui_dx12.cpp.
+            add_library(imgui STATIC "${IMGUI_DIR}/imgui.cpp" "${IMGUI_DIR}/imgui_draw.cpp" "${IMGUI_DIR}/imgui_tables.cpp" "${IMGUI_DIR}/imgui_widgets.cpp")
+            target_include_directories(imgui SYSTEM PUBLIC "${IMGUI_DIR}" "${IMGUI_DIR}/backends")
+            target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+            target_link_libraries(VampireRain PRIVATE imgui)
+            target_compile_definitions(VampireRain PRIVATE VR_HAVE_IMGUI)
+            set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/linux/imgui_dx12.cpp" PROPERTIES
+                COMPILE_OPTIONS "-w")
+            target_include_directories(VampireRain SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/linux/imgui_win")
+        endif()
+    else()
+        message(WARNING "vkd3d-proton (${VKD3D_DIR}), DXC (${DXC_DIR}) or the Vulkan headers not found; building with the software renderer only")
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------

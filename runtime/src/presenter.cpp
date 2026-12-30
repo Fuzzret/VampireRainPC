@@ -1,6 +1,7 @@
 // Shows finished frames. Windows: the game window (windowed, frameless or
 // fullscreen; Direct3D 12 draws into it).
-// Elsewhere: writes every 30th frame to <data>/frames/frame_NNNNN.ppm so the
+// Linux: an SDL window (linux/sdl_window.cpp). Without a display, or with
+// VR_SAVE_FRAMES set: writes every 30th frame to <data>/frames/frame_NNNNN.ppm so the
 // output can be checked without a display.
 #include "gpu.h"
 #include "kernel.h"
@@ -24,6 +25,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#elif defined(VR_HAVE_SDL)
+#include "linux/sdl_window.h"
 #endif
 
 namespace gpu
@@ -387,10 +390,14 @@ namespace gpu
         (void)dataDir;
         std::thread(WindowThread).detach();
 #else
+#ifdef VR_HAVE_SDL
+        if (sdlwin::Open() && !getenv("VR_SAVE_FRAMES"))
+            return;
+#endif
         g_dumpDir = std::string(dataDir) + "/frames";
         std::error_code ec;
         std::filesystem::create_directories(g_dumpDir, ec);
-        LOG("[gpu] no window on this platform; frames are saved to %s", g_dumpDir.c_str());
+        LOG("[gpu] frames from the software renderer are saved to %s", g_dumpDir.c_str());
 #endif
     }
 
@@ -401,6 +408,8 @@ namespace gpu
         for (int i = 0; i < 500 && !g_hwnd; i++)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         return g_hwnd;
+#elif defined(VR_HAVE_SDL)
+        return sdlwin::Open();
 #else
         return nullptr;
 #endif
@@ -417,6 +426,9 @@ namespace gpu
         }
         if (g_hwnd)
             InvalidateRect(g_hwnd, nullptr, FALSE);
+#elif defined(VR_HAVE_SDL)
+        std::wstring w = text ? text : L"";
+        sdlwin::SetStatus(std::string(w.begin(), w.end())); // (plain ASCII)
 #else
         (void)text;
 #endif
@@ -435,7 +447,11 @@ namespace gpu
         if (g_hwnd)
             InvalidateRect(g_hwnd, nullptr, FALSE);
 #else
-        if (g_presented <= 12 || g_presented % 30 == 1)
+#ifdef VR_HAVE_SDL
+        if (sdlwin::Open())
+            sdlwin::ShowFrame(bgra, width, height);
+#endif
+        if (!g_dumpDir.empty() && (g_presented <= 12 || g_presented % 30 == 1))
         {
             char name[64];
             snprintf(name, sizeof(name), "/frame_%05llu.ppm", (unsigned long long)g_presented);

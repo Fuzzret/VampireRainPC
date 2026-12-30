@@ -37,6 +37,11 @@
 #include <audioclient.h>
 #include <mmdeviceapi.h>
 #include <xaudio2.h>
+#define VR_HAVE_VOICE
+#elif defined(VR_HAVE_SDL)
+#include <SDL3/SDL.h>
+#include <atomic>
+#define VR_HAVE_VOICE
 #endif
 
 namespace
@@ -46,7 +51,7 @@ namespace
     constexpr uint32_t kHandle = 0x564F4943;
     constexpr uint32_t E_NOT_CONNECTED = 0x8007048F; // HRESULT of ERROR_DEVICE_NOT_CONNECTED
 
-#ifdef _WIN32
+#ifdef VR_HAVE_VOICE
     constexpr uint32_t kRate = 16000, kPlayRate = 8000;
     // The codec's initial state (54 bytes) and codec function in the game:
     // (decode, 4-bit code, int16* out, state*).
@@ -87,17 +92,27 @@ namespace
     }
 
     // ---- Playback ----
+    // What is being played, and the number of its packet in g_playing.
+    using Sound = std::pair<uint64_t, std::vector<int16_t>>;
+
+    // The output is done with it (or was cleared).
+    void Played(Sound* finished)
+    {
+        std::unique_ptr<Sound> sound(finished);
+        std::lock_guard lock(g_mutex);
+        auto it = g_playing.find(sound->first);
+        if (it == g_playing.end())
+            return; // the voice was closed: the packet's memory may be gone
+        Complete(it->second, Load32(it->second + kSize), STATUS_SUCCESS);
+        g_playing.erase(it);
+    }
+
+#ifdef _WIN32
     struct PlayCallback : IXAudio2VoiceCallback
     {
         void STDMETHODCALLTYPE OnBufferEnd(void* context) noexcept override
         {
-            std::unique_ptr<std::pair<uint64_t, std::vector<int16_t>>> buffer(static_cast<std::pair<uint64_t, std::vector<int16_t>>*>(context));
-            std::lock_guard lock(g_mutex);
-            auto it = g_playing.find(buffer->first);
-            if (it == g_playing.end())
-                return; // the voice was closed: the packet's memory may be gone
-            Complete(it->second, Load32(it->second + kSize), STATUS_SUCCESS);
-            g_playing.erase(it);
+            Played(static_cast<Sound*>(context));
         }
         void STDMETHODCALLTYPE OnStreamEnd() noexcept override {}
         void STDMETHODCALLTYPE OnVoiceProcessingPassEnd() noexcept override {}
@@ -129,6 +144,53 @@ namespace
         }
         g_voice->Start();
     }
+
+    // Takes the sound over if it returns true. g_mutex must not be held.
+    bool Play(Sound* sound)
+    {
+        XAUDIO2_BUFFER b = {};
+        b.AudioBytes = UINT32(sound->second.size() * 2);
+        b.pAudioData = reinterpret_cast<const BYTE*>(sound->second.data());
+        b.pContext = sound;
+        return SUCCEEDED(g_voice->SubmitSourceBuffer(&b));
+    }
+
+    void StopPlaying()
+    {
+        g_voice->Stop();
+        g_voice->FlushSourceBuffers();
+        g_voice->Start();
+    }
+#else
+    SDL_AudioStream* g_voice = nullptr;
+
+    void OpenOutput()
+    {
+        static bool tried = false;
+        if (tried)
+            return;
+        tried = true;
+        const SDL_AudioSpec spec = { SDL_AUDIO_S16LE, 1, int(kPlayRate) };
+        if (SDL_InitSubSystem(SDL_INIT_AUDIO))
+            g_voice = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+        if (!g_voice || !SDL_ResumeAudioStreamDevice(g_voice))
+        {
+            LOG("[voice] no audio output (%s): other players can't be heard", SDL_GetError());
+            SDL_DestroyAudioStream(g_voice);
+            g_voice = nullptr;
+        }
+    }
+
+    // Takes the sound over if it returns true. g_mutex must not be held: SDL
+    // calls back with its own lock taken.
+    bool Play(Sound* sound)
+    {
+        return SDL_PutAudioStreamDataNoCopy(g_voice, sound->second.data(), int(sound->second.size() * 2),
+            [](void* context, const void*, int) { Played(static_cast<Sound*>(context)); }, sound);
+    }
+
+    void StopPlaying() { SDL_ClearAudioStream(g_voice); }
+#endif
 
     std::vector<int16_t> DecodeAdpcm(PPCContext& ctx, uint8_t* base, uint32_t buffer, uint32_t size)
     {
@@ -182,6 +244,7 @@ namespace
             g_mic.erase(g_mic.begin(), g_mic.end() - std::ptrdiff_t(keep));
     }
 
+#ifdef _WIN32
     template <class T> struct Com
     {
         T* p = nullptr;
@@ -231,11 +294,43 @@ namespace
             }
         }
     };
+#else
+    using HRESULT = int;
+    constexpr HRESULT S_OK = 0, E_FAIL = -1;
+    constexpr bool SUCCEEDED(HRESULT hr) { return hr >= 0; }
+    constexpr bool FAILED(HRESULT hr) { return hr < 0; }
+
+    // The default microphone; SDL converts, and follows the default device.
+    struct Microphone
+    {
+        SDL_AudioStream* stream = nullptr;
+        ~Microphone() { SDL_DestroyAudioStream(stream); }
+
+        HRESULT Open()
+        {
+            const SDL_AudioSpec spec = { SDL_AUDIO_S16LE, 1, int(kRate) };
+            if (SDL_InitSubSystem(SDL_INIT_AUDIO))
+                stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec, nullptr, nullptr);
+            return stream && SDL_ResumeAudioStreamDevice(stream) ? S_OK : E_FAIL;
+        }
+
+        HRESULT Read(std::vector<int16_t>& out)
+        {
+            int16_t part[1024];
+            int bytes;
+            while ((bytes = SDL_GetAudioStreamData(stream, part, sizeof(part))) > 0)
+                out.insert(out.end(), part, part + bytes / 2);
+            return bytes < 0 ? E_FAIL : S_OK;
+        }
+    };
+#endif
 
     void MicrophoneThread(uint32_t session)
     {
         using clock = std::chrono::steady_clock;
+#ifdef _WIN32
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
         // For testing without a microphone: a tone of this many Hz.
         const char* toneText = getenv("VR_VOICE_TONE");
         const double tone = toneText ? atof(toneText) : 0;
@@ -257,8 +352,12 @@ namespace
                 {
                     mic.reset();
                     if (hr != lastError)
+#ifdef _WIN32
                         LOG("[voice] no microphone (%08X)%s; you can still hear others", unsigned(hr),
                             hr == E_ACCESSDENIED ? ": Windows' privacy settings don't let desktop apps use it" : "");
+#else
+                        LOG("[voice] no microphone (%s); you can still hear others", SDL_GetError());
+#endif
                     retry = clock::now() + std::chrono::seconds(3);
                     start = clock::now();
                     made = 0;
@@ -292,7 +391,9 @@ namespace
         if (mic)
             LOG("[voice] microphone off");
         mic.reset();
+#ifdef _WIN32
         CoUninitialize();
+#endif
     }
 #endif
 }
@@ -304,7 +405,7 @@ GUEST_IMPORT(XamVoiceCreate)
     uint32_t user = ARG32(0), handle = ARG32(2);
     if (handle)
         Store32(handle, 0);
-#ifdef _WIN32
+#ifdef VR_HAVE_VOICE
     if (user == 0 && handle && settings::Get().voiceChat)
     {
         OpenOutput();
@@ -333,7 +434,7 @@ GUEST_IMPORT(XamVoiceCreate)
 
 GUEST_IMPORT(XamVoiceClose)
 {
-#ifdef _WIN32
+#ifdef VR_HAVE_VOICE
     {
         // The game frees the packets after this, so give them all back now.
         std::lock_guard lock(g_mutex);
@@ -348,18 +449,14 @@ GUEST_IMPORT(XamVoiceClose)
         g_playing.clear();
     }
     if (g_voice)
-    {
-        g_voice->Stop();
-        g_voice->FlushSourceBuffers();
-        g_voice->Start();
-    }
+        StopPlaying();
 #endif
     RETURN(0);
 }
 
 GUEST_IMPORT(XamVoiceHeadsetPresent)
 {
-#ifdef _WIN32
+#ifdef VR_HAVE_VOICE
     std::lock_guard lock(g_mutex);
     RETURN(ARG32(0) == kHandle && g_open ? 1 : 0);
 #else
@@ -372,7 +469,7 @@ GUEST_IMPORT(XamVoiceSubmitPacket)
     uint32_t direction = ARG32(1), packet = ARG32(2);
     if (ARG32(0) != kHandle || !packet)
         RETURN(E_NOT_CONNECTED);
-#ifdef _WIN32
+#ifdef VR_HAVE_VOICE
     if (direction == 1)
     {
         std::lock_guard lock(g_mutex);
@@ -384,8 +481,8 @@ GUEST_IMPORT(XamVoiceSubmitPacket)
         RETURN(0);
     }
     uint32_t buffer = Load32(packet + kBuffer), size = Load32(packet + kSize);
-    auto* sound = new std::pair<uint64_t, std::vector<int16_t>>();
-    std::lock_guard lock(g_mutex);
+    auto* sound = new Sound();
+    std::unique_lock lock(g_mutex);
     if (!g_open || !g_voice)
     {
         delete sound;
@@ -397,19 +494,17 @@ GUEST_IMPORT(XamVoiceSubmitPacket)
         for (uint32_t i = 0; i + 1 < size; i += 2)
             sound->second.push_back(int16_t(Load16(buffer + i)));
     LogLevel("played", ++g_played, sound->second.data(), sound->second.size(), kPlayRate);
-    sound->first = g_nextPlay++;
+    const uint64_t number = sound->first = g_nextPlay++;
     Store32(packet + kDone, 0);
     Store32(packet + kStatus, STATUS_PENDING);
     g_playing[sound->first] = packet;
-    XAUDIO2_BUFFER b = {};
-    b.AudioBytes = UINT32(sound->second.size() * 2);
-    b.pAudioData = reinterpret_cast<const BYTE*>(sound->second.data());
-    b.pContext = sound;
-    if (!b.AudioBytes || FAILED(g_voice->SubmitSourceBuffer(&b)))
+    lock.unlock();
+    if (sound->second.empty() || !Play(sound))
     {
-        g_playing.erase(sound->first);
         delete sound;
-        Complete(packet, size, STATUS_SUCCESS);
+        lock.lock();
+        if (g_playing.erase(number)) // not if the voice was closed meanwhile
+            Complete(packet, size, STATUS_SUCCESS);
     }
     RETURN(0);
 #else
