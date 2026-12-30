@@ -494,7 +494,7 @@ GUEST_IMPORT(XamContentCreateEnumerator)
             if (!entry.is_directory(ec))
                 continue;
             std::string fileName = entry.path().filename().string();
-            if (fileName.size() > 41)
+            if (fileName.size() > 42) // the field holds 42 (no terminator needed)
                 continue;
             std::vector<uint8_t> item(kContentDataSize, 0);
             auto put32 = [&](size_t off, uint32_t v) { item[off] = uint8_t(v >> 24); item[off + 1] = uint8_t(v >> 16); item[off + 2] = uint8_t(v >> 8); item[off + 3] = uint8_t(v); };
@@ -507,7 +507,7 @@ GUEST_IMPORT(XamContentCreateEnumerator)
             e->items.push_back(std::move(item));
         }
     }
-    LOG("[xam] content enumerator for type %08X: %zu save(s)", contentType, e->items.size());
+    LOG("[xam] content enumerator for type %08X: %zu item(s)", contentType, e->items.size());
     if (ARG32(5))
         Store32(ARG32(5), std::max<uint32_t>(ARG32(4), 1) * kContentDataSize);
     Store32(ARG32(6), CreateHandle(e));

@@ -1,4 +1,5 @@
 # Game files - never commit these (they come from your own disc)
+/DLC/
 *.iso
 *.xex
 /Vampire Rain (USA, Europe)/
