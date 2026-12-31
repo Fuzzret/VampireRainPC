@@ -457,32 +457,57 @@ Windows build through Proton (Steam's Wine).
 
 ### Native Linux build
 
-So far this has only run on a virtual machine without a real graphics card. It
-needs a 64-bit Linux with Vulkan 1.3 and a driver with
-`VK_EXT_fragment_shader_interlock` (AMD and Intel: Mesa 23.2 or later; NVIDIA's
-own driver has it too).
+So far this has only run on virtual machines without a real graphics card, so
+treat it as experimental. It needs:
 
-1. On the Linux PC, clone this repository or extract the Linux download from the
-   [releases](https://github.com/Fuzzret/VampireRainPC/releases) page, and put your
-   disc image in its folder.
+- 64-bit Linux with glibc 2.38 or later (Fedora 39, Ubuntu 24.04, Debian 13,
+  SteamOS 3.6, Bazzite, or newer)
+- A graphics card with Vulkan 1.3 and `VK_EXT_fragment_shader_interlock` (AMD
+  and Intel: Mesa 23.2 or later; NVIDIA's own driver has it too)
+- A disc image of **Vampire Rain (USA, Europe)** and about 10 GB of free space
+
+#### Installing with the setup download
+
+1. Download `VampireRainRecomp-Linux-Setup-<version>.tar.gz` from the
+   [releases](https://github.com/Fuzzret/VampireRainPC/releases) page and extract
+   it. Nothing else needs to be installed.
+2. Run `VampireRainSetup`, choose your disc image and where to install, and press
+   Install. Without a window:
+   `./VampireRainSetup --iso <disc image> --dir <folder> [--shortcut]`
+3. Play with `VampireRain` in that folder, or from the application menu. To have
+   it in Steam, use Games > Add a Non-Steam Game.
+
+The game tells you when there is a newer version: menu (Esc), Settings, Updates,
+then Download and Install. Setup builds the new version in the same folder and
+keeps saves, settings and mods. Nothing is downloaded unless you choose it, and
+the download is checked against the checksum GitHub publishes.
+
+#### Building from source
+
+1. Clone this repository and put your disc image in its folder.
 2. Run `./build.sh`. It says which packages are missing and how to install them
    on Fedora. On Bazzite, run it in a container of the same Fedora version as the
    system: `distrobox create -n vr -i fedora:$(rpm -E %fedora)`, then
    `distrobox enter vr`.
-3. Start `./VampireRain`, outside the container. To play from Steam, add it with
-   Games > Add a Non-Steam Game.
+3. Start `./VampireRain`, outside the container.
 
-A game built on a newer system than the one it runs on doesn't start ("version
-`GLIBC_2.43' not found"). SteamOS is older than current Fedora: start it inside
-the container there, with `distrobox enter vr -- ./VampireRain`.
+A game built from source on a newer system than the one it runs on doesn't start
+("version `GLIBC_2.43' not found"); the setup download doesn't have this problem.
+Copies built from source don't update themselves.
 
-Everything is in the same places as on Windows (`userdata`, `mods`,
-`runtime.log`), and saves can be copied between the two. Updates, the settings
-window before the game starts and `.jpg` texture mods are Windows only.
+`./make_setup.sh <version>` makes the setup download, after `build.sh` has run.
+It compiles everything with Zig's compiler for an old C library, so it runs on
+older systems than the one it was made on; the top of the script lists the extra
+packages it needs.
 
-The builder downloads and builds [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton)
-(Direct3D 12 on Vulkan), and downloads Microsoft's shader compiler. They end up
-in `lib/`, which has to stay next to `VampireRain`.
+#### What differs from Windows
+
+Everything is in the same places (`userdata`, `mods`, `runtime.log`), and saves
+can be copied between the two. There is no settings window before the game
+starts, and `.jpg` texture mods are Windows only.
+
+vkd3d-proton (Direct3D 12 on Vulkan) and Microsoft's shader compiler are in
+`lib/`, which has to stay next to `VampireRain`.
 
 ### Windows build through Proton
 
