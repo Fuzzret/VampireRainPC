@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Check the shell scripts parse
+        run: bash -n build.sh && bash -n make_setup.sh
       - name: Build
         run: |
           mkdir bin

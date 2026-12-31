@@ -1,0 +1,2 @@
+# Shell scripts run on Linux, also from a Windows checkout copied over.
+*.sh text eol=lf

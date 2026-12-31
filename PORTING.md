@@ -29,7 +29,7 @@ Linux (x86-64) has a native build, made with `build.sh`; its own code is in
 | Launcher | Win32 dialogs (`settings.cpp`) | None; the in-game menu covers it |
 | Game audio, voice chat | XAudio2, WASAPI | SDL3 |
 | Replacement textures | WIC | SDL3 (PNG, BMP) and the shared DDS loader |
-| Updates, setup program | WinHTTP, `tools/setup` | None yet |
+| Updates, setup program | WinHTTP, `tools/setup` | libcurl (loaded at run time), `tools/setup/linux`, packed by `make_setup.sh` with Zig as the compiler |
 | 60 fps finder, `camtrace` | x86 debug registers through the Windows API | None; the menu says when reads can't be counted |
 
 Without a display, or with `VR_SAVE_FRAMES` set, `presenter.cpp` saves frames as
